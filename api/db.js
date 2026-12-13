@@ -5,17 +5,53 @@ const DATABASE_ID = process.env.CLOUDFLARE_D1_DATABASE_ID;
 const API_TOKEN = process.env.CLOUDFLARE_API_TOKEN;
 
 const ALLOWED_TABLES = new Set([
-  'CustomUser',
   'BoScheduleRecord',
-  'WeeklyFeedbackAssignment',
-  'FeedbackRecord',
-  'QCRecord',
-  'QCMonthlyEvaluation',
-  'TutorTask',
-  'Notification',
   'CourseCategory',
+  'CustomUser',
+  'FeedbackCategory',
+  'FeedbackRecord',
   'ModuleCategory',
+  'Notification',
+  'PdfSettings',
+  'QCCategory',
+  'QCEvaluationAspect',
+  'QCMonthlyEvaluation',
+  'QCRecord',
+  'QCSubmission',
+  'Referral',
+  'Student',
+  'StudentPerformanceCategory',
+  'TaskActivity',
+  'TutorMeeting',
+  'TutorMeetingAttendance',
+  'TutorTask',
+  'WeeklyFeedbackAssignment',
 ]);
+
+const VIEW_TO_TABLE = {
+  v_FeedbackRecord_recent: 'FeedbackRecord',
+  v_QCMonthlyEvaluation_recent: 'QCMonthlyEvaluation',
+};
+
+const BOOLEAN_COLS = [
+  'is_active',
+  'is_sample',
+  'is_test_group',
+  'is_conducted',
+  'weekly_report_assigned',
+  'is_read',
+  'revision_requested',
+  'is_done',
+];
+
+const JSON_COLS = [
+  'rbac',
+  'taught_courses',
+  'aspect_scores',
+  'qc_assessments',
+  'manual_assessments',
+  'monthly_aspect_scores',
+];
 
 const sanitizeIdent = (name) => {
   if (!/^[a-zA-Z0-9_]+$/.test(name)) {
@@ -33,16 +69,18 @@ const normalizeValue = (val) => {
 const deserializeRow = (row) => {
   if (!row || typeof row !== 'object') return row;
   const out = { ...row };
-  ['is_active', 'is_done', 'is_read', 'is_red_mark'].forEach((boolCol) => {
-    if (boolCol in out && out[boolCol] !== null) {
-      out[boolCol] = Boolean(out[boolCol]);
+  for (const col of BOOLEAN_COLS) {
+    if (col in out && out[col] !== null) {
+      out[col] = Boolean(out[col]);
     }
-  });
-  if (typeof out.rbac === 'string') {
-    try {
-      out.rbac = JSON.parse(out.rbac);
-    } catch {
-      out.rbac = {};
+  }
+  for (const col of JSON_COLS) {
+    if (typeof out[col] === 'string') {
+      try {
+        out[col] = JSON.parse(out[col]);
+      } catch {
+        out[col] = col === 'taught_courses' ? [] : {};
+      }
     }
   }
   return out;
@@ -171,7 +209,7 @@ export default async function handler(req, res) {
 
   try {
     const {
-      table,
+      table: rawTable,
       action = 'select',
       columns = '*',
       filters = [],
@@ -185,8 +223,10 @@ export default async function handler(req, res) {
       countExact = false,
     } = req.body || {};
 
+    const table = VIEW_TO_TABLE[rawTable] || rawTable;
+
     if (!ALLOWED_TABLES.has(table)) {
-      return res.status(400).json({ error: `Table '${table}' is not allowed` });
+      return res.status(400).json({ error: `Table '${rawTable}' is not allowed` });
     }
 
     const tableIdent = sanitizeIdent(table);
