@@ -1,9 +1,5 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
-
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+import crypto from 'crypto';
+import { queryD1 } from './_d1.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -15,7 +11,7 @@ export default async function handler(req, res) {
   try {
     if (action === 'ensure_token') {
       const token = session_token || `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, '');
-      await supabase.from('CustomUser').update({ session_token: token }).eq('id', id);
+      await queryD1(`UPDATE "CustomUser" SET "session_token" = ? WHERE "id" = ?`, [token, id]);
       return res.status(200).json({ session_token: token });
     }
 
@@ -23,13 +19,9 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Email required' });
     }
 
-    const { data: user, error } = await supabase
-      .from('CustomUser')
-      .select('*')
-      .eq('email', email)
-      .maybeSingle();
+    const users = await queryD1(`SELECT * FROM "CustomUser" WHERE "email" = ? LIMIT 1`, [email]);
+    const user = users[0] ? { ...users[0], is_active: Boolean(users[0].is_active) } : null;
 
-    if (error) throw error;
     return res.status(200).json({ user });
   } catch (err) {
     return res.status(500).json({ error: err.message });
