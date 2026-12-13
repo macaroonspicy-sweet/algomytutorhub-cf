@@ -1,196 +1,218 @@
-import crypto from 'crypto';
+// api/db.js
+// Cloudflare / Serverless handler untuk /api/db (kompatibel penuh dengan D1QueryBuilder)
 
-const ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID;
-const DATABASE_ID = process.env.CLOUDFLARE_D1_DATABASE_ID;
-const API_TOKEN = process.env.CLOUDFLARE_API_TOKEN;
+const SAFE_IDENT_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
-const ALLOWED_TABLES = new Set([
-  'BoScheduleRecord',
-  'CourseCategory',
-  'CustomUser',
-  'FeedbackCategory',
-  'FeedbackRecord',
-  'ModuleCategory',
-  'Notification',
-  'PdfSettings',
-  'QCCategory',
-  'QCEvaluationAspect',
-  'QCMonthlyEvaluation',
-  'QCRecord',
-  'QCSubmission',
-  'Referral',
-  'Student',
-  'StudentPerformanceCategory',
-  'TaskActivity',
-  'TutorMeeting',
-  'TutorMeetingAttendance',
-  'TutorTask',
-  'WeeklyFeedbackAssignment',
+const BOOLEAN_COLUMNS = new Set([
+  'is_sample',
+  'is_done',
+  'is_conducted',
+  'is_test_group',
+  'is_active',
+  'is_admin',
+  'is_verified',
 ]);
 
-const VIEW_TO_TABLE = {
-  v_FeedbackRecord_recent: 'FeedbackRecord',
-  v_QCMonthlyEvaluation_recent: 'QCMonthlyEvaluation',
-};
-
-const BOOLEAN_COLS = [
-  'is_active',
-  'is_sample',
-  'is_test_group',
-  'is_conducted',
-  'weekly_report_assigned',
-  'is_read',
-  'revision_requested',
-  'is_done',
-];
-
-const JSON_COLS = [
-  'rbac',
-  'taught_courses',
-  'aspect_scores',
-  'qc_assessments',
-  'manual_assessments',
-  'monthly_aspect_scores',
-];
-
-const sanitizeIdent = (name) => {
-  if (!/^[a-zA-Z0-9_]+$/.test(name)) {
-    throw new Error(`Invalid identifier: ${name}`);
+function quoteIdent(ident) {
+  const clean = String(ident || '').trim();
+  if (!SAFE_IDENT_REGEX.test(clean)) {
+    throw new Error(`Invalid identifier: ${clean}`);
   }
-  return `"${name}"`;
-};
+  return `"${clean}"`;
+}
 
-const normalizeValue = (val) => {
+function normalizeValueForSql(val) {
+  if (val === undefined) return null;
   if (typeof val === 'boolean') return val ? 1 : 0;
   if (val !== null && typeof val === 'object') return JSON.stringify(val);
   return val;
-};
+}
 
-const deserializeRow = (row) => {
+function hydrateRow(row) {
   if (!row || typeof row !== 'object') return row;
   const out = { ...row };
-  for (const col of BOOLEAN_COLS) {
-    if (col in out && out[col] !== null) {
-      out[col] = Boolean(out[col]);
-    }
-  }
-  for (const col of JSON_COLS) {
-    if (typeof out[col] === 'string') {
-      try {
-        out[col] = JSON.parse(out[col]);
-      } catch {
-        out[col] = col === 'taught_courses' ? [] : {};
-      }
+  for (const key of Object.keys(out)) {
+    if (BOOLEAN_COLUMNS.has(key) && (out[key] === 0 || out[key] === 1)) {
+      out[key] = out[key] === 1;
     }
   }
   return out;
-};
-
-async function executeD1(sql, params = []) {
-  if (!ACCOUNT_ID || !DATABASE_ID || !API_TOKEN) {
-    throw new Error('Missing Cloudflare D1 environment variables');
-  }
-  const url = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/d1/database/${DATABASE_ID}/query`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${API_TOKEN}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ sql, params }),
-  });
-
-  const json = await resp.json();
-  if (!resp.ok || !json.success) {
-    const errMsg = json.errors?.[0]?.message || 'Cloudflare D1 query error';
-    throw new Error(errMsg);
-  }
-  return json.result?.[0] || { results: [] };
 }
 
-function buildWhereClause(filters = [], params = []) {
-  if (!filters.length) return '';
+// Memecah koma hanya di level kurung terluar (aman untuk nested and(...) / or(...))
+function splitTopLevelCommas(expr) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+
+    if (ch === ',' && depth === 0) {
+      if (current.trim()) parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+// Parser rekursif untuk PostgREST .or() dan .and() bersarang
+function parsePostgrestExpr(expr, params) {
+  const trimmed = String(expr || '').trim();
+  if (!trimmed) return '1=1';
+
+  if (trimmed.startsWith('and(') && trimmed.endsWith(')')) {
+    const inner = trimmed.slice(4, -1);
+    const parts = splitTopLevelCommas(inner).map((p) => parsePostgrestExpr(p, params));
+    return `(${parts.join(' AND ')})`;
+  }
+
+  if (trimmed.startsWith('or(') && trimmed.endsWith(')')) {
+    const inner = trimmed.slice(3, -1);
+    const parts = splitTopLevelCommas(inner).map((p) => parsePostgrestExpr(p, params));
+    return `(${parts.join(' OR ')})`;
+  }
+
+  const firstDot = trimmed.indexOf('.');
+  if (firstDot === -1) return '1=1';
+
+  const col = quoteIdent(trimmed.slice(0, firstDot));
+  const rest = trimmed.slice(firstDot + 1);
+
+  if (rest === 'is.null') return `${col} IS NULL`;
+  if (rest === 'not.is.null') return `${col} IS NOT NULL`;
+  if (rest === 'eq.true') return `${col} = 1`;
+  if (rest === 'eq.false') return `${col} = 0`;
+  if (rest === 'neq.true') return `${col} != 1`;
+  if (rest === 'neq.false') return `${col} != 0`;
+
+  const secondDot = rest.indexOf('.');
+  if (secondDot === -1) return '1=1';
+
+  const op = rest.slice(0, secondDot);
+  const rawVal = rest.slice(secondDot + 1);
+
+  if (op === 'in') {
+    const items = rawVal
+      .replace(/^\(|\)$/g, '')
+      .split(',')
+      .map((s) => s.trim().replace(/^"|"$/g, ''))
+      .filter((s) => s !== '');
+    if (items.length === 0) return '1=0';
+    const placeholders = items.map(() => '?').join(', ');
+    params.push(...items);
+    return `${col} IN (${placeholders})`;
+  }
+
+  let coercedVal = rawVal;
+  if (rawVal === 'true') coercedVal = 1;
+  else if (rawVal === 'false') coercedVal = 0;
+  else if (rawVal !== '' && !Number.isNaN(Number(rawVal)) && !/^0\d+/.test(rawVal)) {
+    coercedVal = Number(rawVal);
+  }
+
+  const opMap = {
+    eq: '=',
+    neq: '!=',
+    gt: '>',
+    gte: '>=',
+    lt: '<',
+    lte: '<=',
+    like: 'LIKE',
+    ilike: 'LIKE',
+  };
+
+  if (opMap[op]) {
+    params.push(coercedVal);
+    return `${col} ${opMap[op]} ?`;
+  }
+
+  return '1=1';
+}
+
+function buildWhereClause(filters = []) {
+  if (!Array.isArray(filters) || filters.length === 0) {
+    return { sql: '', params: [] };
+  }
+
   const clauses = [];
+  const params = [];
 
   for (const f of filters) {
-    if (f.type === 'or' && typeof f.expr === 'string') {
-      const parts = f.expr.split(',').map((p) => p.trim()).filter(Boolean);
-      const orClauses = [];
-      for (const part of parts) {
-        const [col, op, ...rest] = part.split('.');
-        const val = rest.join('.');
-        const colIdent = sanitizeIdent(col);
-        if (op === 'ilike') {
-          orClauses.push(`LOWER(${colIdent}) LIKE LOWER(?)`);
-          params.push(val.replace(/\*/g, '%'));
-        } else if (op === 'eq') {
-          orClauses.push(`${colIdent} = ?`);
-          params.push(normalizeValue(val));
-        }
+    if (f.type === 'or' && f.expr) {
+      const subParts = splitTopLevelCommas(f.expr).map((p) => parsePostgrestExpr(p, params));
+      if (subParts.length > 0) {
+        clauses.push(`(${subParts.join(' OR ')})`);
       }
-      if (orClauses.length) clauses.push(`(${orClauses.join(' OR ')})`);
       continue;
     }
 
-    const colIdent = sanitizeIdent(f.column);
+    const col = quoteIdent(f.column);
     switch (f.op) {
       case 'eq':
-        if (f.value === null) clauses.push(`${colIdent} IS NULL`);
-        else {
-          clauses.push(`${colIdent} = ?`);
-          params.push(normalizeValue(f.value));
+        if (f.value === null) {
+          clauses.push(`${col} IS NULL`);
+        } else {
+          clauses.push(`${col} = ?`);
+          params.push(normalizeValueForSql(f.value));
         }
         break;
       case 'neq':
-        if (f.value === null) clauses.push(`${colIdent} IS NOT NULL`);
-        else {
-          clauses.push(`(${colIdent} IS NULL OR ${colIdent} != ?)`);
-          params.push(normalizeValue(f.value));
+        if (f.value === null) {
+          clauses.push(`${col} IS NOT NULL`);
+        } else {
+          clauses.push(`${col} != ?`);
+          params.push(normalizeValueForSql(f.value));
         }
         break;
       case 'gt':
-        clauses.push(`${colIdent} > ?`);
-        params.push(normalizeValue(f.value));
+        clauses.push(`${col} > ?`);
+        params.push(normalizeValueForSql(f.value));
         break;
       case 'gte':
-        clauses.push(`${colIdent} >= ?`);
-        params.push(normalizeValue(f.value));
+        clauses.push(`${col} >= ?`);
+        params.push(normalizeValueForSql(f.value));
         break;
       case 'lt':
-        clauses.push(`${colIdent} < ?`);
-        params.push(normalizeValue(f.value));
+        clauses.push(`${col} < ?`);
+        params.push(normalizeValueForSql(f.value));
         break;
       case 'lte':
-        clauses.push(`${colIdent} <= ?`);
-        params.push(normalizeValue(f.value));
+        clauses.push(`${col} <= ?`);
+        params.push(normalizeValueForSql(f.value));
         break;
       case 'like':
-        clauses.push(`${colIdent} LIKE ?`);
-        params.push(String(f.value));
-        break;
       case 'ilike':
-        clauses.push(`LOWER(${colIdent}) LIKE LOWER(?)`);
-        params.push(String(f.value));
+        clauses.push(`${col} LIKE ?`);
+        params.push(String(f.value ?? ''));
         break;
       case 'is':
-        clauses.push(f.value === null ? `${colIdent} IS NULL` : `${colIdent} = ?`);
-        if (f.value !== null) params.push(normalizeValue(f.value));
+        if (f.value === null) {
+          clauses.push(`${col} IS NULL`);
+        } else {
+          clauses.push(`${col} IS ?`);
+          params.push(normalizeValueForSql(f.value));
+        }
         break;
       case 'in': {
-        const arr = Array.isArray(f.value) ? f.value : [];
-        if (!arr.length) {
-          clauses.push('1 = 0');
+        const list = Array.isArray(f.value) ? f.value : [];
+        if (list.length === 0) {
+          clauses.push('1=0');
         } else {
-          clauses.push(`${colIdent} IN (${arr.map(() => '?').join(', ')})`);
-          arr.forEach((v) => params.push(normalizeValue(v)));
+          clauses.push(`${col} IN (${list.map(() => '?').join(', ')})`);
+          params.push(...list.map(normalizeValueForSql));
         }
         break;
       }
       case 'not_in': {
-        const arr = Array.isArray(f.value) ? f.value : [];
-        if (arr.length) {
-          clauses.push(`(${colIdent} IS NULL OR ${colIdent} NOT IN (${arr.map(() => '?').join(', ')}))`);
-          arr.forEach((v) => params.push(normalizeValue(v)));
+        const list = Array.isArray(f.value) ? f.value : [];
+        if (list.length > 0) {
+          clauses.push(`${col} NOT IN (${list.map(() => '?').join(', ')})`);
+          params.push(...list.map(normalizeValueForSql));
         }
         break;
       }
@@ -199,162 +221,164 @@ function buildWhereClause(filters = [], params = []) {
     }
   }
 
-  return clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return {
+    sql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+    params,
+  };
 }
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
+function buildSelectColumns(columnsStr) {
+  const raw = String(columnsStr || '*').trim();
+  if (!raw || raw === '*') return '*';
+  return raw
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .map((c) => quoteIdent(c))
+    .join(', ');
+}
+
+export async function onRequestOptions() {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    },
+  });
+}
+
+export async function onRequestPost(context) {
+  const { request, env } = context;
+
+  // Otomatis deteksi binding D1 (apapun nama binding di Cloudflare: DB, D1, dll.)
+  const db =
+    env.DB ||
+    env.D1 ||
+    Object.values(env).find((v) => v && typeof v.prepare === 'function');
+
+  if (!db) {
+    return Response.json(
+      { error: { message: 'Cloudflare D1 binding not found in environment' } },
+      { status: 500 }
+    );
   }
 
   try {
-    const {
-      table: rawTable,
-      action = 'select',
-      columns = '*',
-      filters = [],
-      orders = [],
-      limit = null,
-      offset = null,
-      payload = null,
-      onConflict = 'id',
-      single = false,
-      maybeSingle = false,
-      countExact = false,
-    } = req.body || {};
-
-    const table = VIEW_TO_TABLE[rawTable] || rawTable;
-
-    if (!ALLOWED_TABLES.has(table)) {
-      return res.status(400).json({ error: `Table '${rawTable}' is not allowed` });
-    }
-
-    const tableIdent = sanitizeIdent(table);
+    const body = await request.json();
+    const table = quoteIdent(body.table);
+    const action = body.action || 'select';
 
     if (action === 'select') {
-      const colSql =
-        columns === '*'
-          ? '*'
-          : columns
-              .split(',')
-              .map((c) => c.trim())
-              .filter(Boolean)
-              .map(sanitizeIdent)
-              .join(', ');
-
-      const params = [];
-      const whereSql = buildWhereClause(filters, params);
-
-      let totalCount = null;
-      if (countExact) {
-        const countRes = await executeD1(`SELECT COUNT(*) AS cnt FROM ${tableIdent} ${whereSql}`, [...params]);
-        totalCount = countRes.results?.[0]?.cnt || 0;
-      }
+      const cols = buildSelectColumns(body.columns);
+      const { sql: whereSql, params } = buildWhereClause(body.filters);
 
       let orderSql = '';
-      if (orders.length) {
-        const ordParts = orders.map(
-          (o) => `${sanitizeIdent(o.column)} ${o.ascending === false ? 'DESC' : 'ASC'}`
+      if (Array.isArray(body.orders) && body.orders.length > 0) {
+        const orderParts = body.orders.map(
+          (o) => `${quoteIdent(o.column)} ${o.ascending === false ? 'DESC' : 'ASC'}`
         );
-        orderSql = `ORDER BY ${ordParts.join(', ')}`;
+        orderSql = `ORDER BY ${orderParts.join(', ')}`;
       }
 
-      let limitSql = '';
-      if (typeof limit === 'number') {
-        limitSql = `LIMIT ${limit}`;
-        if (typeof offset === 'number') limitSql += ` OFFSET ${offset}`;
+      const limitSql =
+        body.limit !== null && body.limit !== undefined
+          ? `LIMIT ${Math.max(1, Number(body.limit))}`
+          : '';
+      const offsetSql =
+        body.offset !== null && body.offset !== undefined
+          ? `OFFSET ${Math.max(0, Number(body.offset))}`
+          : '';
+
+      const querySql = `SELECT ${cols} FROM ${table} ${whereSql} ${orderSql} ${limitSql} ${offsetSql}`.trim();
+      const stmt = db.prepare(querySql).bind(...params);
+      const res = await stmt.all();
+      const rows = (res.results || []).map(hydrateRow);
+
+      let totalCount = null;
+      if (body.countExact) {
+        if (!body.offset && body.limit && rows.length < Number(body.limit)) {
+          totalCount = rows.length;
+        } else {
+          const countRes = await db
+            .prepare(`SELECT COUNT(*) as total FROM ${table} ${whereSql}`)
+            .bind(...params)
+            .first();
+          totalCount = Number(countRes?.total ?? rows.length);
+        }
       }
 
-      const sql = `SELECT ${colSql} FROM ${tableIdent} ${whereSql} ${orderSql} ${limitSql}`;
-      const result = await executeD1(sql, params);
-      const rows = (result.results || []).map(deserializeRow);
-
-      if (single) {
-        if (!rows.length) return res.status(404).json({ data: null, error: { message: 'Row not found' } });
-        return res.status(200).json({ data: rows[0], count: totalCount, error: null });
+      if (body.single) {
+        return Response.json({ data: rows[0] || null, count: totalCount });
       }
-      if (maybeSingle) {
-        return res.status(200).json({ data: rows[0] || null, count: totalCount, error: null });
+      if (body.maybeSingle) {
+        return Response.json({ data: rows[0] ?? null, count: totalCount });
       }
-      return res.status(200).json({ data: rows, count: totalCount, error: null });
+      return Response.json({ data: rows, count: totalCount });
     }
 
     if (action === 'insert' || action === 'upsert') {
-      const items = Array.isArray(payload) ? payload : [payload];
-      const inserted = [];
+      const rows = Array.isArray(body.payload) ? body.payload : [body.payload];
+      if (rows.length === 0) return Response.json({ data: [] });
 
-      for (const item of items) {
-        const row = {
-          id: item.id || crypto.randomUUID(),
-          created_date: item.created_date || new Date().toISOString(),
-          ...item,
-        };
-        const keys = Object.keys(row);
-        const colsSql = keys.map(sanitizeIdent).join(', ');
-        const placeholders = keys.map(() => '?').join(', ');
-        const values = keys.map((k) => normalizeValue(row[k]));
+      const keySet = new Set();
+      rows.forEach((r) => {
+        Object.keys(r || {}).forEach((k) => {
+          if (SAFE_IDENT_REGEX.test(k)) keySet.add(k);
+        });
+      });
+      const keys = Array.from(keySet);
+      const quotedCols = keys.map(quoteIdent).join(', ');
+      const placeholders = keys.map(() => '?').join(', ');
+      const returnCols = buildSelectColumns(body.columns || 'id');
 
-        let sql = `INSERT INTO ${tableIdent} (${colsSql}) VALUES (${placeholders})`;
-        if (action === 'upsert') {
-          const conflictCol = sanitizeIdent(onConflict || 'id');
-          const updateCols = keys
-            .filter((k) => k !== (onConflict || 'id'))
-            .map((k) => `${sanitizeIdent(k)} = excluded.${sanitizeIdent(k)}`)
-            .join(', ');
-          sql += updateCols
-            ? ` ON CONFLICT(${conflictCol}) DO UPDATE SET ${updateCols}`
-            : ` ON CONFLICT(${conflictCol}) DO NOTHING`;
-        }
-
-        await executeD1(sql, values);
-        inserted.push(deserializeRow(row));
+      let conflictSql = '';
+      if (action === 'upsert') {
+        const conflictCol = quoteIdent(body.onConflict || 'id');
+        const updateCols = keys
+          .filter((k) => k !== (body.onConflict || 'id'))
+          .map((k) => `${quoteIdent(k)} = excluded.${quoteIdent(k)}`)
+          .join(', ');
+        conflictSql = updateCols
+          ? `ON CONFLICT(${conflictCol}) DO UPDATE SET ${updateCols}`
+          : `ON CONFLICT(${conflictCol}) DO NOTHING`;
       }
 
-      return res.status(200).json({
-        data: single || maybeSingle ? inserted[0] || null : inserted,
-        error: null,
-      });
+      const sql = `INSERT INTO ${table} (${quotedCols}) VALUES (${placeholders}) ${conflictSql} RETURNING ${returnCols}`;
+      const stmts = rows.map((r) =>
+        db.prepare(sql).bind(...keys.map((k) => normalizeValueForSql(r?.[k])))
+      );
+
+      const batchResults = await db.batch(stmts);
+      const returned = batchResults.flatMap((r) => (r.results || []).map(hydrateRow));
+      return Response.json({ data: returned });
     }
 
     if (action === 'update') {
-      const keys = Object.keys(payload || {});
-      if (!keys.length) return res.status(200).json({ data: [], error: null });
+      const payload = body.payload || {};
+      const keys = Object.keys(payload).filter((k) => SAFE_IDENT_REGEX.test(k));
+      if (keys.length === 0) return Response.json({ data: [] });
 
-      const params = [];
-      const setSql = keys
-        .map((k) => {
-          params.push(normalizeValue(payload[k]));
-          return `${sanitizeIdent(k)} = ?`;
-        })
-        .join(', ');
+      const setSql = keys.map((k) => `${quoteIdent(k)} = ?`).join(', ');
+      const setParams = keys.map((k) => normalizeValueForSql(payload[k]));
+      const { sql: whereSql, params: whereParams } = buildWhereClause(body.filters);
+      const returnCols = buildSelectColumns(body.columns || 'id');
 
-      const whereSql = buildWhereClause(filters, params);
-      await executeD1(`UPDATE ${tableIdent} SET ${setSql} ${whereSql}`, params);
-
-      const selParams = [];
-      const selWhere = buildWhereClause(filters, selParams);
-      const updatedRes = await executeD1(`SELECT * FROM ${tableIdent} ${selWhere}`, selParams);
-      const rows = (updatedRes.results || []).map(deserializeRow);
-
-      return res.status(200).json({
-        data: single || maybeSingle ? rows[0] || null : rows,
-        error: null,
-      });
+      const sql = `UPDATE ${table} SET ${setSql} ${whereSql} RETURNING ${returnCols}`;
+      const res = await db.prepare(sql).bind(...setParams, ...whereParams).all();
+      return Response.json({ data: (res.results || []).map(hydrateRow) });
     }
 
     if (action === 'delete') {
-      const params = [];
-      const whereSql = buildWhereClause(filters, params);
-      if (!whereSql) {
-        return res.status(400).json({ error: 'Delete requires at least one filter' });
-      }
-      await executeD1(`DELETE FROM ${tableIdent} ${whereSql}`, params);
-      return res.status(200).json({ data: true, error: null });
+      const { sql: whereSql, params } = buildWhereClause(body.filters);
+      const sql = `DELETE FROM ${table} ${whereSql}`;
+      await db.prepare(sql).bind(...params).run();
+      return Response.json({ data: [] });
     }
 
-    return res.status(400).json({ error: `Unsupported action: ${action}` });
+    return Response.json({ error: { message: `Unsupported action: ${action}` } }, { status: 400 });
   } catch (err) {
-    console.error('[D1 API Error]:', err);
-    return res.status(500).json({ data: null, error: { message: err.message } });
+    return Response.json({ error: { message: err.message } }, { status: 400 });
   }
 }

@@ -760,12 +760,6 @@ export default function TutorAdmin() {
           .select(cols)
           .or('is_sample.is.null,is_sample.eq.false');
 
-        if (bounds) {
-          query = query.or(
-            `week_start_date.is.null,and(week_start_date.gte.${bounds.startDate},week_start_date.lte.${bounds.endDate})`
-          );
-        }
-
         const { data, error } = await query;
         if (error) throw error;
         return data || [];

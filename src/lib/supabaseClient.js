@@ -1,3 +1,22 @@
+// Peta kolom minimal default jika ada halaman lama yang memanggil .select('*')
+// Mencegah D1 membaca kolom teks besar/berat yang tidak terpakai
+const DEFAULT_SAFE_COLUMNS = {
+  BoScheduleRecord:
+    'id, unique_key, lesson_date, lesson_time, lesson_month, lesson_year, week_label, lesson_number, lesson_title, group_id, group_title, attendance_pct, students_count, students_raw, students_attended, lesson_teacher, group_type, course, format, branch, is_test_group, is_conducted',
+  WeeklyFeedbackAssignment:
+    'id, tutor_name, status, is_sample, lesson_number, notes, is_done, week_start_date, created_date, month, course_name, class_code, class_name',
+  QCRecord:
+    'id, tutor_name, evaluation_score, period, period_month, period_year, record_date, created_date, is_sample, module_name, course_name',
+  TutorMeeting: 'id, title, meeting_date, status, notes',
+  TutorMeetingAttendance: 'id, meeting_id, tutor_name, status',
+  FeedbackRecord:
+    'id, tutor_name, student_name, class_code, course_name, month, year, status, rating, created_date',
+};
+
+// Cache ringan di memori (TTL 15 detik) untuk mencegah query SELECT kembar saat pindah tab/render ulang
+const queryCache = new Map();
+const CACHE_TTL_MS = 15000;
+
 class D1QueryBuilder {
   constructor(table) {
     this.state = {
@@ -18,7 +37,15 @@ class D1QueryBuilder {
 
   select(columns = '*', options = {}) {
     if (this.state.action === 'select') {
-      this.state.columns = columns;
+      const trimmed = String(columns || '*').trim();
+      // Jika halaman memanggil '*', otomatis pangkas ke kolom penting tabel tersebut
+      if (trimmed === '*' && DEFAULT_SAFE_COLUMNS[this.state.table]) {
+        this.state.columns = DEFAULT_SAFE_COLUMNS[this.state.table];
+      } else {
+        this.state.columns = trimmed;
+      }
+    } else if (columns && columns !== '*') {
+      this.state.columns = String(columns).trim();
     }
     if (options?.count === 'exact') {
       this.state.countExact = true;
@@ -148,6 +175,30 @@ class D1QueryBuilder {
   }
 
   async _execute() {
+    const isSelect = this.state.action === 'select';
+    // Safety cap otomatis 2500 baris pada SELECT tanpa limit agar tidak menyedot kuota D1
+    if (isSelect && this.state.limit === null) {
+      this.state.limit = 2500;
+    }
+
+    const cacheKey = isSelect ? JSON.stringify(this.state) : null;
+    if (isSelect && cacheKey && queryCache.has(cacheKey)) {
+      const cached = queryCache.get(cacheKey);
+      if (Date.now() - cached.ts < CACHE_TTL_MS) {
+        return cached.result;
+      }
+      queryCache.delete(cacheKey);
+    }
+
+    // Jika ada mutasi data (insert/upsert/update/delete), bersihkan cache tabel terkait
+    if (!isSelect) {
+      for (const key of queryCache.keys()) {
+        if (key.includes(`"table":"${this.state.table}"`)) {
+          queryCache.delete(key);
+        }
+      }
+    }
+
     try {
       const resp = await fetch('/api/db', {
         method: 'POST',
@@ -162,11 +213,18 @@ class D1QueryBuilder {
           error: json.error || { message: `HTTP ${resp.status}` },
         };
       }
-      return {
+
+      const finalResult = {
         data: json.data,
         count: json.count ?? null,
         error: null,
       };
+
+      if (isSelect && cacheKey) {
+        queryCache.set(cacheKey, { ts: Date.now(), result: finalResult });
+      }
+
+      return finalResult;
     } catch (err) {
       return {
         data: null,
