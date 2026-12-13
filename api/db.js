@@ -1,5 +1,5 @@
 // api/db.js
-// Cloudflare / Serverless handler untuk /api/db (kompatibel penuh dengan D1QueryBuilder)
+// Vercel Serverless Function handler untuk /api/db -> Cloudflare D1 REST API
 
 const SAFE_IDENT_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -39,7 +39,6 @@ function hydrateRow(row) {
   return out;
 }
 
-// Memecah koma hanya di level kurung terluar (aman untuk nested and(...) / or(...))
 function splitTopLevelCommas(expr) {
   const parts = [];
   let depth = 0;
@@ -60,7 +59,6 @@ function splitTopLevelCommas(expr) {
   return parts;
 }
 
-// Parser rekursif untuk PostgREST .or() dan .and() bersarang
 function parsePostgrestExpr(expr, params) {
   const trimmed = String(expr || '').trim();
   if (!trimmed) return '1=1';
@@ -154,17 +152,15 @@ function buildWhereClause(filters = []) {
     const col = quoteIdent(f.column);
     switch (f.op) {
       case 'eq':
-        if (f.value === null) {
-          clauses.push(`${col} IS NULL`);
-        } else {
+        if (f.value === null) clauses.push(`${col} IS NULL`);
+        else {
           clauses.push(`${col} = ?`);
           params.push(normalizeValueForSql(f.value));
         }
         break;
       case 'neq':
-        if (f.value === null) {
-          clauses.push(`${col} IS NOT NULL`);
-        } else {
+        if (f.value === null) clauses.push(`${col} IS NOT NULL`);
+        else {
           clauses.push(`${col} != ?`);
           params.push(normalizeValueForSql(f.value));
         }
@@ -191,18 +187,16 @@ function buildWhereClause(filters = []) {
         params.push(String(f.value ?? ''));
         break;
       case 'is':
-        if (f.value === null) {
-          clauses.push(`${col} IS NULL`);
-        } else {
+        if (f.value === null) clauses.push(`${col} IS NULL`);
+        else {
           clauses.push(`${col} IS ?`);
           params.push(normalizeValueForSql(f.value));
         }
         break;
       case 'in': {
         const list = Array.isArray(f.value) ? f.value : [];
-        if (list.length === 0) {
-          clauses.push('1=0');
-        } else {
+        if (list.length === 0) clauses.push('1=0');
+        else {
           clauses.push(`${col} IN (${list.map(() => '?').join(', ')})`);
           params.push(...list.map(normalizeValueForSql));
         }
@@ -238,35 +232,60 @@ function buildSelectColumns(columnsStr) {
     .join(', ');
 }
 
-export async function onRequestOptions() {
-  return new Response(null, {
-    status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    },
-  });
-}
+// Eksekusi query ke Cloudflare D1 HTTP API dari Vercel
+async function queryCloudflareD1(sql, params = []) {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CF_ACCOUNT_ID;
+  const databaseId =
+    process.env.CLOUDFLARE_D1_DATABASE_ID ||
+    process.env.CF_D1_DATABASE_ID ||
+    process.env.D1_DATABASE_ID;
+  const apiToken =
+    process.env.CLOUDFLARE_API_TOKEN ||
+    process.env.CF_API_TOKEN ||
+    process.env.CLOUDFLARE_D1_TOKEN;
 
-export async function onRequestPost(context) {
-  const { request, env } = context;
-
-  // Otomatis deteksi binding D1 (apapun nama binding di Cloudflare: DB, D1, dll.)
-  const db =
-    env.DB ||
-    env.D1 ||
-    Object.values(env).find((v) => v && typeof v.prepare === 'function');
-
-  if (!db) {
-    return Response.json(
-      { error: { message: 'Cloudflare D1 binding not found in environment' } },
-      { status: 500 }
+  if (!accountId || !databaseId || !apiToken) {
+    throw new Error(
+      'Missing Cloudflare D1 env vars in Vercel (CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID, CLOUDFLARE_API_TOKEN)'
     );
   }
 
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`;
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ sql, params }),
+  });
+
+  const json = await resp.json();
+  if (!resp.ok || !json.success) {
+    const errMsg =
+      json?.errors?.[0]?.message || json?.messages?.[0]?.message || `D1 HTTP ${resp.status}`;
+    throw new Error(errMsg);
+  }
+
+  const firstResult = Array.isArray(json.result) ? json.result[0] : json.result;
+  return firstResult?.results || [];
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: { message: 'Method not allowed' } });
+  }
+
   try {
-    const body = await request.json();
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
     const table = quoteIdent(body.table);
     const action = body.action || 'select';
 
@@ -292,35 +311,34 @@ export async function onRequestPost(context) {
           : '';
 
       const querySql = `SELECT ${cols} FROM ${table} ${whereSql} ${orderSql} ${limitSql} ${offsetSql}`.trim();
-      const stmt = db.prepare(querySql).bind(...params);
-      const res = await stmt.all();
-      const rows = (res.results || []).map(hydrateRow);
+      const rawRows = await queryCloudflareD1(querySql, params);
+      const rows = rawRows.map(hydrateRow);
 
       let totalCount = null;
       if (body.countExact) {
         if (!body.offset && body.limit && rows.length < Number(body.limit)) {
           totalCount = rows.length;
         } else {
-          const countRes = await db
-            .prepare(`SELECT COUNT(*) as total FROM ${table} ${whereSql}`)
-            .bind(...params)
-            .first();
-          totalCount = Number(countRes?.total ?? rows.length);
+          const countRows = await queryCloudflareD1(
+            `SELECT COUNT(*) as total FROM ${table} ${whereSql}`,
+            params
+          );
+          totalCount = Number(countRows?.[0]?.total ?? rows.length);
         }
       }
 
       if (body.single) {
-        return Response.json({ data: rows[0] || null, count: totalCount });
+        return res.status(200).json({ data: rows[0] || null, count: totalCount });
       }
       if (body.maybeSingle) {
-        return Response.json({ data: rows[0] ?? null, count: totalCount });
+        return res.status(200).json({ data: rows[0] ?? null, count: totalCount });
       }
-      return Response.json({ data: rows, count: totalCount });
+      return res.status(200).json({ data: rows, count: totalCount });
     }
 
     if (action === 'insert' || action === 'upsert') {
       const rows = Array.isArray(body.payload) ? body.payload : [body.payload];
-      if (rows.length === 0) return Response.json({ data: [] });
+      if (rows.length === 0) return res.status(200).json({ data: [] });
 
       const keySet = new Set();
       rows.forEach((r) => {
@@ -330,7 +348,6 @@ export async function onRequestPost(context) {
       });
       const keys = Array.from(keySet);
       const quotedCols = keys.map(quoteIdent).join(', ');
-      const placeholders = keys.map(() => '?').join(', ');
       const returnCols = buildSelectColumns(body.columns || 'id');
 
       let conflictSql = '';
@@ -345,20 +362,28 @@ export async function onRequestPost(context) {
           : `ON CONFLICT(${conflictCol}) DO NOTHING`;
       }
 
-      const sql = `INSERT INTO ${table} (${quotedCols}) VALUES (${placeholders}) ${conflictSql} RETURNING ${returnCols}`;
-      const stmts = rows.map((r) =>
-        db.prepare(sql).bind(...keys.map((k) => normalizeValueForSql(r?.[k])))
-      );
+      // Multi-row VALUES agar hemat HTTP call & kuota write D1 (maks 30 baris per SQL statement)
+      const returnedAll = [];
+      const batchSize = 30;
+      for (let i = 0; i < rows.length; i += batchSize) {
+        const chunk = rows.slice(i, i + batchSize);
+        const valueGroups = chunk
+          .map(() => `(${keys.map(() => '?').join(', ')})`)
+          .join(', ');
+        const flatParams = chunk.flatMap((r) => keys.map((k) => normalizeValueForSql(r?.[k])));
 
-      const batchResults = await db.batch(stmts);
-      const returned = batchResults.flatMap((r) => (r.results || []).map(hydrateRow));
-      return Response.json({ data: returned });
+        const sql = `INSERT INTO ${table} (${quotedCols}) VALUES ${valueGroups} ${conflictSql} RETURNING ${returnCols}`;
+        const inserted = await queryCloudflareD1(sql, flatParams);
+        returnedAll.push(...inserted.map(hydrateRow));
+      }
+
+      return res.status(200).json({ data: returnedAll });
     }
 
     if (action === 'update') {
       const payload = body.payload || {};
       const keys = Object.keys(payload).filter((k) => SAFE_IDENT_REGEX.test(k));
-      if (keys.length === 0) return Response.json({ data: [] });
+      if (keys.length === 0) return res.status(200).json({ data: [] });
 
       const setSql = keys.map((k) => `${quoteIdent(k)} = ?`).join(', ');
       const setParams = keys.map((k) => normalizeValueForSql(payload[k]));
@@ -366,19 +391,19 @@ export async function onRequestPost(context) {
       const returnCols = buildSelectColumns(body.columns || 'id');
 
       const sql = `UPDATE ${table} SET ${setSql} ${whereSql} RETURNING ${returnCols}`;
-      const res = await db.prepare(sql).bind(...setParams, ...whereParams).all();
-      return Response.json({ data: (res.results || []).map(hydrateRow) });
+      const updated = await queryCloudflareD1(sql, [...setParams, ...whereParams]);
+      return res.status(200).json({ data: updated.map(hydrateRow) });
     }
 
     if (action === 'delete') {
       const { sql: whereSql, params } = buildWhereClause(body.filters);
       const sql = `DELETE FROM ${table} ${whereSql}`;
-      await db.prepare(sql).bind(...params).run();
-      return Response.json({ data: [] });
+      await queryCloudflareD1(sql, params);
+      return res.status(200).json({ data: [] });
     }
 
-    return Response.json({ error: { message: `Unsupported action: ${action}` } }, { status: 400 });
+    return res.status(400).json({ error: { message: `Unsupported action: ${action}` } });
   } catch (err) {
-    return Response.json({ error: { message: err.message } }, { status: 400 });
+    return res.status(400).json({ error: { message: err.message } });
   }
 }
