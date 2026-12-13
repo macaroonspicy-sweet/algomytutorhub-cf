@@ -362,11 +362,12 @@ export default async function handler(req, res) {
           : `ON CONFLICT(${conflictCol}) DO NOTHING`;
       }
 
-      // Multi-row VALUES agar hemat HTTP call & kuota write D1 (maks 30 baris per SQL statement)
+      // Hitung ukuran batch otomatis agar total parameter selalu <= 90 (batas D1 SQLite adalah 100)
+      const safeBatchSize = Math.max(1, Math.floor(90 / Math.max(1, keys.length)));
       const returnedAll = [];
-      const batchSize = 30;
-      for (let i = 0; i < rows.length; i += batchSize) {
-        const chunk = rows.slice(i, i + batchSize);
+
+      for (let i = 0; i < rows.length; i += safeBatchSize) {
+        const chunk = rows.slice(i, i + safeBatchSize);
         const valueGroups = chunk
           .map(() => `(${keys.map(() => '?').join(', ')})`)
           .join(', ');
