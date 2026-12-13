@@ -38,6 +38,13 @@ const deserializeRow = (row) => {
       out[boolCol] = Boolean(out[boolCol]);
     }
   });
+  if (typeof out.rbac === 'string') {
+    try {
+      out.rbac = JSON.parse(out.rbac);
+    } catch {
+      out.rbac = {};
+    }
+  }
   return out;
 };
 
@@ -69,7 +76,6 @@ function buildWhereClause(filters = [], params = []) {
 
   for (const f of filters) {
     if (f.type === 'or' && typeof f.expr === 'string') {
-      // Contoh: "email.ilike.abc,username.ilike.abc"
       const parts = f.expr.split(',').map((p) => p.trim()).filter(Boolean);
       const orClauses = [];
       for (const part of parts) {
@@ -285,7 +291,6 @@ export default async function handler(req, res) {
       const whereSql = buildWhereClause(filters, params);
       await executeD1(`UPDATE ${tableIdent} SET ${setSql} ${whereSql}`, params);
 
-      // Kembalikan data terupdate jika diminta .select()
       const selParams = [];
       const selWhere = buildWhereClause(filters, selParams);
       const updatedRes = await executeD1(`SELECT * FROM ${tableIdent} ${selWhere}`, selParams);

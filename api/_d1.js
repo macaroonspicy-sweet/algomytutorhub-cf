@@ -24,5 +24,15 @@ export async function queryD1(sql, params = []) {
     throw new Error(json.errors?.[0]?.message || 'Cloudflare D1 query error');
   }
 
-  return json.result?.[0]?.results || [];
+  const rows = json.result?.[0]?.results || [];
+  return rows.map((row) => {
+    if (row && typeof row.rbac === 'string') {
+      try {
+        row.rbac = JSON.parse(row.rbac);
+      } catch {
+        row.rbac = {};
+      }
+    }
+    return row;
+  });
 }
