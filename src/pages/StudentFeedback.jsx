@@ -81,10 +81,10 @@ export default function StudentFeedback() {
   const [currentPage, setCurrentPage] = useState(1);
 
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const canDelete = hasPermission('student_feedback_delete');
   const isTeamLeader = currentUser?.role === 'Team Leader';
   const isTutorOnly = currentUser?.role === 'Tutor';
   const isSelfScopedRole = currentUser?.role === 'Tutor' || currentUser?.role === 'Feedback Team';
+  const canDelete = isTutorOnly || hasPermission('student_feedback_delete');
 
   // Muat daftar tutor (ringan) & kategori performa sekali saat mount
   useEffect(() => {
@@ -220,6 +220,10 @@ export default function StudentFeedback() {
     setOpen(true);
   };
   const openEdit = (r) => {
+    if (isTutorOnly && r.tutor_id !== currentUser?.id) {
+      toast.error('Edit not allowed', { description: 'You can only edit your own feedback records.' });
+      return;
+    }
     setEditing(r);
     setOpen(true);
   };
@@ -228,12 +232,13 @@ export default function StudentFeedback() {
     setPreviewOpen(true);
   };
 
-  const handleDelete = (id) => {
-    if (!canDelete) {
-      toast.error('Delete not allowed', { description: 'You do not have permission to delete feedback records.' });
+  const handleDelete = (r) => {
+    const allowed = (canDelete && !isTutorOnly) || (isTutorOnly && r.tutor_id === currentUser?.id);
+    if (!allowed) {
+      toast.error('Delete not allowed', { description: 'You do not have permission to delete this feedback record.' });
       return;
     }
-    setDeleteTarget(id);
+    setDeleteTarget(r.id);
   };
 
   const confirmDelete = async () => {
@@ -277,20 +282,20 @@ export default function StudentFeedback() {
           <h1 className="text-3xl font-bold text-foreground">Student Feedback</h1>
           <p className="text-muted-foreground text-sm mt-0.5">
             {isSelfScopedRole
-              ? 'View your student feedback records and download PDF reports'
+              ? 'View, edit, or delete your student feedback records and download PDF reports'
               : 'Select a tutor to view and manage student feedback records'}
           </p>
         </div>
-        {!isTutorOnly && (
-          <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2">
+          {!isTutorOnly && (
             <Button variant="outline" onClick={() => setExportOpen(true)} className="border-border gap-2">
               <FileSpreadsheet className="w-4 h-4" /> Export Excel
             </Button>
-            <Button onClick={openCreate} className="bg-primary hover:bg-primary/90 gap-2">
-              <Plus className="w-4 h-4" /> Add Feedback
-            </Button>
-          </div>
-        )}
+          )}
+          <Button onClick={openCreate} className="bg-primary hover:bg-primary/90 gap-2">
+            <Plus className="w-4 h-4" /> Add Feedback
+          </Button>
+        </div>
       </div>
 
       {/* Filter Bar */}
@@ -455,7 +460,7 @@ export default function StudentFeedback() {
             {paginatedRecords.length === 0 ? (
               <div className="p-12 text-center text-sm text-muted-foreground">
                 {isTutorOnly
-                  ? 'No feedback records yet. Please submit your class feedback via the Dashboard.'
+                  ? 'No feedback records yet. Please submit your class feedback via Add Feedback or the Dashboard.'
                   : 'No feedback records found for this tutor.'}
               </div>
             ) : (
@@ -478,6 +483,9 @@ export default function StudentFeedback() {
                       const presDecoded = decodePerfValue(r.presence);
                       const invDecoded = decodePerfValue(r.involvement_difficulty);
                       const taskDecoded = decodePerfValue(r.task_completion);
+                      const canEditRow = !isTutorOnly || r.tutor_id === currentUser?.id;
+                      const canDeleteRow =
+                        (canDelete && !isTutorOnly) || (isTutorOnly && r.tutor_id === currentUser?.id);
 
                       return (
                         <tr key={r.id || r.created_date} className="hover:bg-secondary/30 transition-colors">
@@ -527,7 +535,7 @@ export default function StudentFeedback() {
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
-                              {!isTutorOnly && (
+                              {canEditRow && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
@@ -538,11 +546,11 @@ export default function StudentFeedback() {
                                   <Pencil className="w-3.5 h-3.5" />
                                 </Button>
                               )}
-                              {canDelete && (
+                              {canDeleteRow && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  onClick={() => handleDelete(r.id)}
+                                  onClick={() => handleDelete(r)}
                                   className="w-7 h-7 p-0 hover:bg-destructive/20 hover:text-destructive"
                                   title="Delete"
                                 >
