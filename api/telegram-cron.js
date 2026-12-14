@@ -1,9 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabase = createClient(
-  process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY
-);
+import { queryD1 } from './_d1.js';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const GROUP_CHAT_ID = process.env.TELEGRAM_GROUP_CHAT_ID;
@@ -52,12 +47,12 @@ export default async function handler(req, res) {
       .toISOString()
       .slice(0, 10);
 
-    const { data: users } = await supabase
-      .from('CustomUser')
-      .select('id, full_name, username, is_active, telegram_chat_id');
+    const users = await queryD1(
+      `SELECT "id", "full_name", "username", "is_active", "telegram_chat_id" FROM "CustomUser"`
+    );
 
     const activeUsers = (users || []).filter(
-      (u) => u.is_active !== false && (u.telegram_chat_id || overrideChatId)
+      (u) => u.is_active !== 0 && u.is_active !== false && (u.telegram_chat_id || overrideChatId)
     );
     const byId = new Map(activeUsers.map((u) => [String(u.id), u]));
     const byName = new Map(
@@ -69,75 +64,83 @@ export default async function handler(req, res) {
     let weeklyReminderSent = false;
     const previews = [];
 
-    // 1. Task reminders (kolom spesifik, due today or tomorrow)
-    const { data: tasks } = await supabase
-      .from('TutorTask')
-      .select('id, title, category, deadline, status, assigned_tutor_id, assigned_tutor_name, last_reminder_date')
-      .not('status', 'in', '("completed","cancelled")')
-      .in('deadline', [todayStr, tomorrowStr]);
+    // 1. Task reminders (aman jika tabel TutorTask ada/kosong)
+    try {
+      const tasks = await queryD1(
+        `SELECT "id", "title", "category", "deadline", "status", "assigned_tutor_id", "assigned_tutor_name", "last_reminder_date"
+         FROM "TutorTask"
+         WHERE LOWER(COALESCE("status", '')) NOT IN ('completed', 'cancelled')
+           AND substr("deadline", 1, 10) IN (?, ?)`,
+        [todayStr, tomorrowStr]
+      );
 
-    for (const task of tasks || []) {
-      if (!isTestSingleTutor && task.last_reminder_date === todayStr) continue;
+      for (const task of tasks || []) {
+        if (!isTestSingleTutor && task.last_reminder_date === todayStr) continue;
 
-      const user =
-        (task.assigned_tutor_id && byId.get(String(task.assigned_tutor_id))) ||
-        (task.assigned_tutor_name && byName.get(task.assigned_tutor_name.trim().toLowerCase())) ||
-        (isTestSingleTutor &&
-          activeUsers.find((u) =>
-            isSameTutorName(u.full_name || u.username, targetTutorFilter)
-          ));
+        const user =
+          (task.assigned_tutor_id && byId.get(String(task.assigned_tutor_id))) ||
+          (task.assigned_tutor_name && byName.get(task.assigned_tutor_name.trim().toLowerCase())) ||
+          (isTestSingleTutor &&
+            activeUsers.find((u) =>
+              isSameTutorName(u.full_name || u.username, targetTutorFilter)
+            ));
 
-      if (isTestSingleTutor && !isSameTutorName(task.assigned_tutor_name, targetTutorFilter)) {
-        continue;
-      }
+        if (isTestSingleTutor && !isSameTutorName(task.assigned_tutor_name, targetTutorFilter)) {
+          continue;
+        }
 
-      const targetChatId = overrideChatId || user?.telegram_chat_id;
-      if (!targetChatId) continue;
+        const targetChatId = overrideChatId || user?.telegram_chat_id;
+        if (!targetChatId) continue;
 
-      const urgency =
-        task.deadline === todayStr
-          ? '⚠️ <b>Friendly Reminder: Due Today!</b>'
-          : '⏰ <b>Heads Up: Due Tomorrow!</b>';
+        const deadlineClean = String(task.deadline || '').slice(0, 10);
+        const urgency =
+          deadlineClean === todayStr
+            ? '⚠️ <b>Friendly Reminder: Due Today!</b>'
+            : '⏰ <b>Heads Up: Due Tomorrow!</b>';
 
-      const msg = [
-        urgency,
-        ``,
-        `Hi <b>${user?.full_name || task.assigned_tutor_name || 'Tutor'}</b>, just a quick nudge on your pending task:`,
-        `• <b>Task:</b> ${task.title}`,
-        `• <b>Category:</b> ${task.category || 'General'}`,
-        `• <b>Deadline:</b> ${task.deadline}`,
-        ``,
-        `Please wrap it up and mark it completed on the portal:\nhttps://algomytutorhub.vercel.app/`,
-      ].join('\n');
+        const msg = [
+          urgency,
+          ``,
+          `Hi <b>${user?.full_name || task.assigned_tutor_name || 'Tutor'}</b>, just a quick nudge on your pending task:`,
+          `• <b>Task:</b> ${task.title}`,
+          `• <b>Category:</b> ${task.category || 'General'}`,
+          `• <b>Deadline:</b> ${deadlineClean}`,
+          ``,
+          `Please wrap it up and mark it completed on the portal:\nhttps://algomytutorhub.vercel.app/`,
+        ].join('\n');
 
-      const ok = await sendTelegramMessage(targetChatId, msg, dryRun);
-      if (ok) {
-        taskReminders += 1;
-        if (dryRun) previews.push({ type: 'task', chatId: targetChatId, text: msg });
-        if (!dryRun && !isTestSingleTutor) {
-          await supabase
-            .from('TutorTask')
-            .update({ last_reminder_date: todayStr })
-            .eq('id', task.id);
+        const ok = await sendTelegramMessage(targetChatId, msg, dryRun);
+        if (ok) {
+          taskReminders += 1;
+          if (dryRun) previews.push({ type: 'task', chatId: targetChatId, text: msg });
+          if (!dryRun && !isTestSingleTutor) {
+            await queryD1(`UPDATE "TutorTask" SET "last_reminder_date" = ? WHERE "id" = ?`, [
+              todayStr,
+              task.id,
+            ]);
+          }
         }
       }
+    } catch (taskErr) {
+      console.warn('TutorTask reminder skipped:', taskErr.message);
     }
 
-    // 2. Monthly Student Feedback reminders (kolom spesifik + filter tanggal server-side)
-    let fbQuery = supabase
-      .from('WeeklyFeedbackAssignment')
-      .select('id, tutor_id, tutor_name, class_name, class_code, course_name, week_end_date, status, is_done, last_reminder_date')
-      .eq('is_done', false)
-      .not('status', 'in', '("completed","done_overdue","rescheduled")');
+    // 2. Monthly Student Feedback reminders
+    const fbSql = isTestSingleTutor
+      ? `SELECT "id", "tutor_id", "tutor_name", "class_name", "class_code", "course_name", "week_end_date", "status", "is_done", "last_reminder_date"
+         FROM "WeeklyFeedbackAssignment"
+         WHERE ("is_done" = 0 OR "is_done" IS NULL)
+           AND LOWER(COALESCE("status", '')) NOT IN ('completed', 'done_overdue', 'rescheduled')`
+      : `SELECT "id", "tutor_id", "tutor_name", "class_name", "class_code", "course_name", "week_end_date", "status", "is_done", "last_reminder_date"
+         FROM "WeeklyFeedbackAssignment"
+         WHERE ("is_done" = 0 OR "is_done" IS NULL)
+           AND LOWER(COALESCE("status", '')) NOT IN ('completed', 'done_overdue', 'rescheduled')
+           AND substr("week_end_date", 1, 10) IN (?, ?)`;
 
-    if (!isTestSingleTutor) {
-      fbQuery = fbQuery.in('week_end_date', [todayStr, tomorrowStr]);
-    }
-
-    const { data: feedbacks } = await fbQuery;
+    const feedbacks = await queryD1(fbSql, isTestSingleTutor ? [] : [todayStr, tomorrowStr]);
 
     const pendingFeedbacks = (feedbacks || []).filter((fb) => {
-      if (fb.is_done) return false;
+      if (fb.is_done === 1 || fb.is_done === true) return false;
       if (!isTestSingleTutor && fb.last_reminder_date === todayStr) return false;
       const dueDate = fb.week_end_date ? String(fb.week_end_date).slice(0, 10) : null;
       if (!isTestSingleTutor && dueDate && ![todayStr, tomorrowStr].includes(dueDate)) {
@@ -185,15 +188,15 @@ export default async function handler(req, res) {
         feedbackReminders += 1;
         if (dryRun) previews.push({ type: 'feedback', chatId: targetChatId, text: msg });
         if (!dryRun && !isTestSingleTutor) {
-          await supabase
-            .from('WeeklyFeedbackAssignment')
-            .update({ last_reminder_date: todayStr })
-            .eq('id', fb.id);
+          await queryD1(
+            `UPDATE "WeeklyFeedbackAssignment" SET "last_reminder_date" = ? WHERE "id" = ?`,
+            [todayStr, fb.id]
+          );
         }
       }
     }
 
-    // 3. Weekly Attendance & Monthly Feedback Reminder (Sunday / weekly check)
+    // 3. Weekly Attendance & Monthly Feedback Reminder
     const triggerWeekly =
       (!isTestSingleTutor && (isSunday || String(req.query?.weekly || '') === 'true')) ||
       (isTestSingleTutor && Boolean(overrideChatId) && String(req.query?.weekly || '') === 'true');

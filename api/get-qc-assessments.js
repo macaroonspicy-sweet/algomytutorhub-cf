@@ -1,9 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY
-);
+import { queryD1 } from './_d1.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') {
@@ -11,27 +6,24 @@ export default async function handler(req, res) {
   }
 
   try {
-    const page = parseInt(req.query.page || '1');
-    const limit = parseInt(req.query.limit || '10'); // Default 10 data per halaman
-    const from = (page - 1) * limit;
-    const to = page * limit - 1;
+    const page = Math.max(1, parseInt(req.query.page || '1', 10));
+    const limit = Math.max(1, parseInt(req.query.limit || '10', 10));
+    const offset = (page - 1) * limit;
 
-    // URUTKAN DESCENDING SEBELUM PAGINASI RANGE
-    const { data, count, error } = await supabase
-      .from('QCRecord') // Sesuaikan nama tabel QC Record di Supabase
-      .select('*', { count: 'exact' })
-      .order('created_date', { ascending: false })
-      .order('id', { ascending: false })
-      .range(from, to);
+    const countRows = await queryD1(`SELECT COUNT(*) AS total FROM "QCRecord"`);
+    const total = Number(countRows[0]?.total || 0);
 
-    if (error) throw error;
+    const data = await queryD1(
+      `SELECT * FROM "QCRecord" ORDER BY "created_date" DESC, "id" DESC LIMIT ? OFFSET ?`,
+      [limit, offset]
+    );
 
     return res.status(200).json({
       success: true,
       data,
-      total: count,
+      total,
       page,
-      totalPages: Math.ceil((count || 0) / limit),
+      totalPages: Math.ceil(total / limit),
     });
   } catch (error) {
     console.error('API Error:', error);

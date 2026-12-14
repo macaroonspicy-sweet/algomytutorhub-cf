@@ -1,9 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabase = createClient(
-  process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY
-);
+import { queryD1 } from './_d1.js';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const GROUP_CHAT_ID = process.env.TELEGRAM_GROUP_CHAT_ID;
@@ -30,7 +25,7 @@ export default async function handler(req, res) {
 
   try {
     const {
-      kind, // 'monthly_feedback' | 'task'
+      kind,
       tutorId,
       tutorName,
       className,
@@ -40,9 +35,9 @@ export default async function handler(req, res) {
       notes,
     } = req.body || {};
 
-    const { data: users } = await supabase
-      .from('CustomUser')
-      .select('id, full_name, telegram_chat_id, telegram_username');
+    const users = await queryD1(
+      `SELECT "id", "full_name", "telegram_chat_id", "telegram_username" FROM "CustomUser"`
+    );
 
     const matchedUser = (users || []).find(
       (u) =>

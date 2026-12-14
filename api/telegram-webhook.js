@@ -1,9 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabase = createClient(
-  process.env.VITE_SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+import { queryD1 } from './_d1.js';
 
 async function sendTelegramMessage(chatId, text) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -21,7 +16,14 @@ async function sendTelegramMessage(chatId, text) {
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
-    return res.status(200).json({ ok: true, message: 'Telegram webhook active' });
+    return res.status(200).json({ ok: true, message: 'Telegram webhook active (D1)' });
+  }
+
+  // Verifikasi secret token jika diset di env & webhook
+  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const incomingSecret = req.headers['x-telegram-bot-api-secret-token'];
+  if (expectedSecret && incomingSecret && incomingSecret !== expectedSecret) {
+    return res.status(401).json({ ok: false, error: 'Invalid webhook secret' });
   }
 
   try {
@@ -47,13 +49,14 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true });
       }
 
-      const { data: user, error: findErr } = await supabase
-        .from('CustomUser')
-        .select('id, full_name, role, is_active, telegram_username, telegram_account')
-        .eq('id', userId)
-        .maybeSingle();
+      const users = await queryD1(
+        `SELECT "id", "full_name", "role", "is_active", "telegram_username", "telegram_account"
+         FROM "CustomUser" WHERE "id" = ? LIMIT 1`,
+        [userId]
+      );
+      const user = users[0] || null;
 
-      if (findErr || !user) {
+      if (!user) {
         await sendTelegramMessage(
           chatId,
           '⚠️ Oops! We could not find your account in Algonova Tutor Hub. Please go back to <b>My Profile</b> on the portal and click <b>Connect Telegram</b> again.'
@@ -62,16 +65,17 @@ export default async function handler(req, res) {
       }
 
       const cleanUsername = tgUsername || user.telegram_username || user.telegram_account || null;
+      const cleanAccount = cleanUsername ? cleanUsername.replace(/^@/, '') : user.telegram_account;
 
-      await supabase
-        .from('CustomUser')
-        .update({
-          telegram_chat_id: chatId,
-          telegram_username: cleanUsername,
-          telegram_account: cleanUsername ? cleanUsername.replace(/^@/, '') : user.telegram_account,
-          telegram_connected_at: new Date().toISOString(),
-        })
-        .eq('id', user.id);
+      await queryD1(
+        `UPDATE "CustomUser"
+         SET "telegram_chat_id" = ?,
+             "telegram_username" = ?,
+             "telegram_account" = ?,
+             "telegram_connected_at" = ?
+         WHERE "id" = ?`,
+        [chatId, cleanUsername, cleanAccount, new Date().toISOString(), user.id]
+      );
 
       await sendTelegramMessage(
         chatId,

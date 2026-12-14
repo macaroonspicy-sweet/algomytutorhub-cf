@@ -1,9 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabase = createClient(
-  process.env.VITE_SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+import { queryD1 } from './_d1.js';
 
 async function sendTelegramMessage(chatId, text) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -32,14 +27,14 @@ export default async function handler(req, res) {
       return res.status(200).json({ sent: 0 });
     }
 
-    const { data: users, error } = await supabase
-      .from('CustomUser')
-      .select('id, full_name, is_active, telegram_chat_id');
-
-    if (error) throw error;
+    const users = await queryD1(
+      `SELECT "id", "full_name", "is_active", "telegram_chat_id"
+       FROM "CustomUser"
+       WHERE "telegram_chat_id" IS NOT NULL AND "telegram_chat_id" != ''`
+    );
 
     const activeUsers = (users || []).filter(
-      (u) => u.is_active !== false && u.telegram_chat_id
+      (u) => u.is_active !== 0 && u.is_active !== false && u.telegram_chat_id
     );
 
     const byId = new Map(activeUsers.map((u) => [String(u.id), u]));

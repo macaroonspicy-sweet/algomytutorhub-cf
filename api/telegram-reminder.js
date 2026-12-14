@@ -1,9 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabase = createClient(
-  process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY
-);
+import { queryD1 } from './_d1.js';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const GROUP_CHAT_ID = process.env.TELEGRAM_GROUP_CHAT_ID;
@@ -39,7 +34,7 @@ export default async function handler(req, res) {
   try {
     const targetTutorFilter = String(req.query?.tutor || '').trim();
     const overrideChatId = String(req.query?.chatId || '').trim();
-    const triggerType = String(req.query?.type || 'all').trim().toLowerCase(); // 'all' | 'feedback' | 'weekly'
+    const triggerType = String(req.query?.type || 'all').trim().toLowerCase();
     const isTestSingleTutor = targetTutorFilter.length > 0;
     const dryRun = String(req.query?.dryRun || '').toLowerCase() === 'true';
 
@@ -47,17 +42,17 @@ export default async function handler(req, res) {
     const isSunday = nowMyt.getDay() === 0;
     const todayStr = nowMyt.toISOString().slice(0, 10);
 
-    // 1. Fetch active tutors (hanya kolom yang dibutuhkan)
-    const { data: users } = await supabase
-      .from('CustomUser')
-      .select('id, full_name, username, telegram_chat_id, telegram_username, is_active, status');
+    const users = await queryD1(
+      `SELECT "id", "full_name", "username", "telegram_chat_id", "telegram_username", "is_active", "status"
+       FROM "CustomUser"`
+    );
 
     const userMap = new Map();
     let matchedSingleUser = null;
 
     (users || []).forEach((u) => {
-      if (u.is_active === false || u.status === 'Inactive') return;
-      if (u.id) userMap.set(u.id, u);
+      if (u.is_active === 0 || u.is_active === false || u.status === 'Inactive') return;
+      if (u.id) userMap.set(String(u.id), u);
       if (u.full_name) userMap.set(u.full_name.toLowerCase().trim(), u);
       if (
         isTestSingleTutor &&
@@ -68,26 +63,26 @@ export default async function handler(req, res) {
       }
     });
 
-    // 2. Fetch hanya assignment yang belum selesai (hemat egress, tanpa select('*'))
-    let fbQuery = supabase
-      .from('WeeklyFeedbackAssignment')
-      .select('id, tutor_id, tutor_name, class_name, class_code, course_name, week_end_date, status, is_done')
-      .eq('is_done', false)
-      .not('status', 'in', '("completed","done","done_overdue","rescheduled")');
+    const sql = isTestSingleTutor
+      ? `SELECT "id", "tutor_id", "tutor_name", "class_name", "class_code", "course_name", "week_end_date", "status", "is_done"
+         FROM "WeeklyFeedbackAssignment"
+         WHERE ("is_done" = 0 OR "is_done" IS NULL)
+           AND LOWER(COALESCE("status", '')) NOT IN ('completed', 'done', 'done_overdue', 'rescheduled')`
+      : `SELECT "id", "tutor_id", "tutor_name", "class_name", "class_code", "course_name", "week_end_date", "status", "is_done"
+         FROM "WeeklyFeedbackAssignment"
+         WHERE ("is_done" = 0 OR "is_done" IS NULL)
+           AND LOWER(COALESCE("status", '')) NOT IN ('completed', 'done', 'done_overdue', 'rescheduled')
+           AND substr("week_end_date", 1, 10) <= ?`;
 
-    if (!isTestSingleTutor) {
-      fbQuery = fbQuery.lte('week_end_date', todayStr);
-    }
-
-    const { data: assignments, error: fbErr } = await fbQuery;
-    if (fbErr) throw fbErr;
-
+    const assignments = await queryD1(sql, isTestSingleTutor ? [] : [todayStr]);
     const pendingByTutor = new Map();
 
     (assignments || []).forEach((item) => {
       const status = String(item.status || '').trim().toLowerCase();
       const isDone =
-        item.is_done === true || ['completed', 'done', 'done_overdue'].includes(status);
+        item.is_done === 1 ||
+        item.is_done === true ||
+        ['completed', 'done', 'done_overdue'].includes(status);
       const isRescheduled = status === 'rescheduled';
 
       if (isDone || isRescheduled) return;
@@ -107,11 +102,10 @@ export default async function handler(req, res) {
 
     const sentLogs = [];
 
-    // 3. Monthly Student Feedback Reminder (with class list, only to tutors who haven't finished)
     if (triggerType === 'all' || triggerType === 'feedback') {
       for (const [tutorName, items] of pendingByTutor.entries()) {
         const userObj =
-          userMap.get(items[0]?.tutor_id) ||
+          userMap.get(String(items[0]?.tutor_id)) ||
           userMap.get(tutorName.toLowerCase().trim()) ||
           matchedSingleUser;
 
@@ -143,7 +137,6 @@ export default async function handler(req, res) {
       }
     }
 
-    // 4. Weekly Combined Reminder (Sunday / weekly check)
     if (
       !isTestSingleTutor &&
       (isSunday || triggerType === 'weekly') &&
