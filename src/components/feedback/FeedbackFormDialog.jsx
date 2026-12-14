@@ -26,6 +26,7 @@ import PerformancePointPicker from './PerformancePointPicker';
 import { useAppAuth } from '@/lib/AppAuthContext';
 
 const TODAY = new Date().toISOString().split('T')[0];
+const MAX_NOTE_WORDS = 200;
 
 const EMPTY_FORM = {
   student_name: '',
@@ -73,7 +74,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
       supabase.from('CustomUser').select('id, full_name, role, photo_url, telegram_account, is_active').in('role', ['Tutor', 'Team Leader']),
       supabase.from('CourseCategory').select('id, name, is_active'),
       supabase.from('ModuleCategory').select('id, course_name, month, module_topic, key_result, new_skills'),
-      supabase.from('StudentPerformanceCategory').select('id, aspect_title, point_1_description, point_2_description, point_3_description, point_4_description, point_5_description, is_active, order_index').order('order_index', { ascending: true }),
+      supabase.from('StudentPerformanceCategory').select('id, aspect_title, max_point, point_1_description, point_2_description, point_3_description, point_4_description, point_5_description, is_active, order_index').order('order_index', { ascending: true }),
     ]).then(([usersRes, catsRes, modsRes, perfsRes]) => {
       setTutors((usersRes.data || []).filter(u => u.is_active !== false));
       setCourses((catsRes.data || []).filter(c => c.is_active !== false));
@@ -330,6 +331,29 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
   const remainingStudentsAfterThis = processTask
     ? Math.max(totalTargetStudents - (sessionDoneCount + 1), 0)
     : 0;
+
+  const noteWordCount = useMemo(() => {
+    if (!form.tutor_note || form.tutor_note.trim() === '') return 0;
+    return form.tutor_note.trim().split(/\s+/).length;
+  }, [form.tutor_note]);
+
+  const handleTutorNoteChange = (e) => {
+    const val = e.target.value;
+    const trimmed = val.trim();
+    if (!trimmed) {
+      set('tutor_note', val);
+      return;
+    }
+    const words = trimmed.split(/\s+/);
+    if (words.length <= MAX_NOTE_WORDS) {
+      set('tutor_note', val);
+    } else {
+      // Potong otomatis tepat di batas maksimal kata jika tutor menempelkan teks terlalu panjang
+      const capped = words.slice(0, MAX_NOTE_WORDS).join(' ');
+      set('tutor_note', capped);
+      toast.warning(`Maximum ${MAX_NOTE_WORDS} words allowed for Tutor's Note`);
+    }
+  };
 
   const handleSave = async (keepOpenForNext = false) => {
     setSaving(true);
@@ -678,27 +702,28 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
             onChange={v => set('task_completion', v)}
           />
 
-          <Field label="Tutor's Note">
+          <Field label={`Tutor's Note (Max ${MAX_NOTE_WORDS} words)`}>
             <textarea
               value={form.tutor_note || ''}
-              onChange={e => {
-                const words = e.target.value.trim() === '' ? [] : e.target.value.trim().split(/\s+/);
-                if (words.length <= 200) set('tutor_note', e.target.value);
-              }}
-              placeholder="Write tutor's notes here..."
+              onChange={handleTutorNoteChange}
+              placeholder={`Write tutor's notes here (maximum ${MAX_NOTE_WORDS} words)...`}
               className="w-full bg-muted border border-border rounded-lg px-3 py-2 text-sm text-foreground resize-none"
               style={{ minHeight: '80px', height: 'auto' }}
               onInput={e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; }}
               rows={3}
             />
             <div className="flex justify-between items-center mt-1">
-              <p className="text-xs text-muted-foreground">Maximum 200 words allowed.</p>
+              <p className="text-xs text-muted-foreground">
+                Maximum {MAX_NOTE_WORDS} words (recommended 300–500 characters so it fits neatly on Page 2 of the PDF).
+              </p>
               <p className={`text-xs font-medium ${
-                (form.tutor_note?.trim() === '' || !form.tutor_note ? 0 : form.tutor_note.trim().split(/\s+/).length) >= 190
-                  ? 'text-destructive'
+                noteWordCount >= MAX_NOTE_WORDS
+                  ? 'text-destructive font-semibold'
+                  : noteWordCount >= 180
+                  ? 'text-amber-500'
                   : 'text-muted-foreground'
               }`}>
-                {form.tutor_note?.trim() === '' || !form.tutor_note ? 0 : form.tutor_note.trim().split(/\s+/).length} / 200 words
+                {noteWordCount} / {MAX_NOTE_WORDS} words
               </p>
             </div>
           </Field>

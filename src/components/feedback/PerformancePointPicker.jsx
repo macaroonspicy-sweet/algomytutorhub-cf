@@ -9,7 +9,7 @@ const POINT_COLORS = [
 ];
 
 function getColorIndex(pointIndex, maxPoint) {
-  const indices = maxPoint === 5 ? [0,1,2,3,4] : maxPoint === 4 ? [0,1,2,4] : [0,2,4];
+  const indices = maxPoint === 5 ? [0, 1, 2, 3, 4] : maxPoint === 4 ? [0, 1, 2, 4] : [0, 2, 4];
   return indices[pointIndex] ?? pointIndex;
 }
 
@@ -26,14 +26,25 @@ export default function PerformancePointPicker({ label, aspect, value, onChange 
     );
   }
 
-  const maxPt = aspect.max_point || 5;
-  const selectedPoint = value ? parseInt(value.split('::')[1]) : null;
+  // Ambil hanya poin yang punya deskripsi di data (dan tidak melebihi max_point jika diset)
+  const validEntries = [1, 2, 3, 4, 5]
+    .map((pointNum) => ({
+      pointNum,
+      desc: (aspect[`point_${pointNum}_description`] || '').trim(),
+    }))
+    .filter((item) => {
+      if (aspect.max_point) {
+        return item.pointNum <= Number(aspect.max_point) && item.desc.length > 0;
+      }
+      return item.desc.length > 0;
+    });
 
-  const points = Array.from({ length: maxPt }, (_, i) => {
-    const pointNum = i + 1;
-    const desc = aspect[`point_${pointNum}_description`];
+  const maxPt = validEntries.length || Number(aspect.max_point) || 5;
+  const selectedPoint = value ? parseInt(value.split('::')[1], 10) : null;
+
+  const points = validEntries.map(({ pointNum, desc }, i) => {
     const colorIdx = getColorIndex(i, maxPt);
-    const color = POINT_COLORS[colorIdx];
+    const color = POINT_COLORS[colorIdx] || POINT_COLORS[2];
     return { pointNum, desc, color };
   });
 
