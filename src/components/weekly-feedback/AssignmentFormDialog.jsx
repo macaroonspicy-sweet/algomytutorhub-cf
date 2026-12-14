@@ -15,6 +15,11 @@ const calcMonthFromLesson = (val) => {
   return `Month ${Math.ceil(num / 4)}`;
 };
 
+const generateRowId = () =>
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `wfa_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
 const STATUS_OPTIONS = [
   { value: 'pending', label: 'Pending' },
   { value: 'in_progress', label: 'In Progress' },
@@ -45,7 +50,7 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
       setFormData({
         class_name: editing.class_name || '',
         course_name: editing.course_name || '',
-        tutor_id: editing.tutor_id || '',
+        tutor_id: editing.tutor_id ? String(editing.tutor_id) : '',
         tutor_name: editing.tutor_name || '',
         student_count: editing.student_count || 1,
         lesson_number: existingLesson,
@@ -82,6 +87,17 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
     }));
   };
 
+  const applyEditFilter = (query) => {
+    if (editing?.id) {
+      return query.eq('id', editing.id);
+    }
+    let q = query;
+    if (editing?.class_name) q = q.eq('class_name', editing.class_name);
+    if (editing?.week_start_date) q = q.eq('week_start_date', editing.week_start_date);
+    if (editing?.tutor_name) q = q.eq('tutor_name', editing.tutor_name);
+    return q;
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
@@ -97,6 +113,7 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
       const nowIso = new Date().toISOString();
 
       const payload = {
+        id: editing?.id || generateRowId(),
         class_name: formData.class_name,
         course_name: formData.course_name,
         tutor_id: formData.tutor_id,
@@ -125,10 +142,18 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
       };
 
       if (editing) {
-        let { error } = await supabase.from('WeeklyFeedbackAssignment').update(payload).eq('id', editing.id);
+        if (!editing.id && !editing.class_name && !editing.week_start_date) {
+          throw new Error('Cannot safely identify row to update (missing row ID).');
+        }
+
+        let { error } = await applyEditFilter(
+          supabase.from('WeeklyFeedbackAssignment').update(payload)
+        );
         if (error && /lesson_number|month/i.test(error.message)) {
           const { lesson_number, month, ...fallbackPayload } = payload;
-          ({ error } = await supabase.from('WeeklyFeedbackAssignment').update(fallbackPayload).eq('id', editing.id));
+          ({ error } = await applyEditFilter(
+            supabase.from('WeeklyFeedbackAssignment').update(fallbackPayload)
+          ));
         }
         if (error) throw error;
         toast.success('Assignment updated');
@@ -141,7 +166,6 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
         }
         if (error) throw error;
 
-        // Push Telegram notification to connected active tutor
         triggerTelegramNotification('monthly_feedback_assigned', [payload]);
         toast.success('Assignment created');
       }
@@ -229,12 +253,12 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
             <div className="space-y-1.5">
               <Label>Tutor</Label>
               <Select
-                value={formData.tutor_id}
+                value={formData.tutor_id ? String(formData.tutor_id) : ''}
                 onValueChange={(val) => {
-                  const sel = tutors.find((t) => t.id === val);
+                  const sel = tutors.find((t) => String(t.id) === String(val));
                   setFormData({
                     ...formData,
-                    tutor_id: val,
+                    tutor_id: String(val),
                     tutor_name: sel?.full_name || sel?.name || ''
                   });
                 }}
@@ -244,7 +268,9 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
                 </SelectTrigger>
                 <SelectContent>
                   {tutors.map((t) => (
-                    <SelectItem key={t.id} value={t.id}>{t.full_name || t.name}</SelectItem>
+                    <SelectItem key={String(t.id)} value={String(t.id)}>
+                      {t.full_name || t.name}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>

@@ -180,6 +180,10 @@ export default function ImportWeeklyFeedbackDialog({
     try {
       const now = new Date().toISOString();
       const payload = validRows.map(({ _idx, _matched, _duplicate, _valid, ...rest }) => ({
+        id:
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `wfa_${Date.now()}_${_idx}_${Math.random().toString(36).slice(2, 7)}`,
         ...rest,
         status: 'pending',
         created_date: now,

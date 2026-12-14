@@ -150,6 +150,11 @@ function buildWhereClause(filters = []) {
     }
 
     const col = quoteIdent(f.column);
+
+    if (f.value === undefined && f.op !== 'is') {
+      throw new Error(`Invalid filter value (undefined) for column: ${f.column}`);
+    }
+
     switch (f.op) {
       case 'eq':
         if (f.value === null) clauses.push(`${col} IS NULL`);
@@ -232,7 +237,6 @@ function buildSelectColumns(columnsStr) {
     .join(', ');
 }
 
-// Eksekusi query ke Cloudflare D1 HTTP API dari Vercel
 async function queryCloudflareD1(sql, params = []) {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CF_ACCOUNT_ID;
   const databaseId =
@@ -362,7 +366,6 @@ export default async function handler(req, res) {
           : `ON CONFLICT(${conflictCol}) DO NOTHING`;
       }
 
-      // Hitung ukuran batch otomatis agar total parameter selalu <= 90 (batas D1 SQLite adalah 100)
       const safeBatchSize = Math.max(1, Math.floor(90 / Math.max(1, keys.length)));
       const returnedAll = [];
 
@@ -386,9 +389,15 @@ export default async function handler(req, res) {
       const keys = Object.keys(payload).filter((k) => SAFE_IDENT_REGEX.test(k));
       if (keys.length === 0) return res.status(200).json({ data: [] });
 
+      const { sql: whereSql, params: whereParams } = buildWhereClause(body.filters);
+      if (!whereSql) {
+        return res.status(400).json({
+          error: { message: 'Unsafe UPDATE blocked: missing WHERE filter' },
+        });
+      }
+
       const setSql = keys.map((k) => `${quoteIdent(k)} = ?`).join(', ');
       const setParams = keys.map((k) => normalizeValueForSql(payload[k]));
-      const { sql: whereSql, params: whereParams } = buildWhereClause(body.filters);
       const returnCols = buildSelectColumns(body.columns || 'id');
 
       const sql = `UPDATE ${table} SET ${setSql} ${whereSql} RETURNING ${returnCols}`;
@@ -398,6 +407,12 @@ export default async function handler(req, res) {
 
     if (action === 'delete') {
       const { sql: whereSql, params } = buildWhereClause(body.filters);
+      if (!whereSql) {
+        return res.status(400).json({
+          error: { message: 'Unsafe DELETE blocked: missing WHERE filter' },
+        });
+      }
+
       const sql = `DELETE FROM ${table} ${whereSql}`;
       await queryCloudflareD1(sql, params);
       return res.status(200).json({ data: [] });
