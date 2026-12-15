@@ -4,13 +4,13 @@ const DEFAULT_SAFE_COLUMNS = {
   BoScheduleRecord:
     'id, unique_key, lesson_date, lesson_time, lesson_month, lesson_year, week_label, lesson_number, lesson_title, group_id, group_title, attendance_pct, students_count, students_raw, students_attended, lesson_teacher, group_type, course, format, branch, is_test_group, is_conducted',
   WeeklyFeedbackAssignment:
-    'id, tutor_name, status, is_sample, lesson_number, notes, is_done, week_start_date, created_date, month, course_name, class_code, class_name',
+    'id, tutor_id, tutor_name, status, is_sample, lesson_number, notes, is_done, student_count, completed_count, week_start_date, week_end_date, created_date, updated_date, completed_at, completed_date, completed_by_name, month, course_name, class_code, class_name, student_id, student_name, student_code',
   QCRecord:
-    'id, tutor_name, evaluation_score, period, period_month, period_year, record_date, created_date, is_sample, module_name, course_name',
+    'id, tutor_id, tutor_name, evaluation_score, period, period_month, period_year, record_date, created_date, is_sample, module_name, course_name',
   TutorMeeting: 'id, title, meeting_date, status, notes',
-  TutorMeetingAttendance: 'id, meeting_id, tutor_name, status',
+  TutorMeetingAttendance: 'id, meeting_id, tutor_id, tutor_name, status',
   FeedbackRecord:
-    'id, tutor_name, student_name, class_code, course_name, month, year, status, rating, created_date',
+    'id, tutor_id, tutor_name, student_name, class_code, course_name, month, record_date, record_month, record_year, point, status, created_date',
 };
 
 // Cache ringan di memori (TTL 15 detik) untuk mencegah query SELECT kembar saat pindah tab/render ulang
