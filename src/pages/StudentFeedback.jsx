@@ -25,7 +25,6 @@ import ExportDialog from '@/components/export/ExportDialog';
 import { toast } from 'sonner';
 import FeedbackFormDialog from '@/components/feedback/FeedbackFormDialog';
 import FeedbackPDFPreview from '@/components/feedback/FeedbackPDFPreview';
-import DeleteConfirmDialog from '@/components/ui/DeleteConfirmDialog';
 
 const FEEDBACK_COLUMNS = [
   'id',
@@ -57,6 +56,17 @@ const FEEDBACK_COLUMNS = [
 
 const ITEMS_PER_PAGE = 6;
 
+const isSameFeedback = (a, b) => {
+  if (!a || !b) return false;
+  if (a.id && b.id) return String(a.id) === String(b.id);
+  return (
+    (a.student_name || '') === (b.student_name || '') &&
+    (a.class_code || '') === (b.class_code || '') &&
+    (a.record_date || '') === (b.record_date || '') &&
+    (a.created_date || '') === (b.created_date || '')
+  );
+};
+
 export default function StudentFeedback() {
   const { currentUser, hasPermission } = useAppAuth();
   const [records, setRecords] = useState([]);
@@ -64,6 +74,7 @@ export default function StudentFeedback() {
   const [tutorList, setTutorList] = useState([]);
   const [perfCategories, setPerfCategories] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [previewRecord, setPreviewRecord] = useState(null);
@@ -82,11 +93,11 @@ export default function StudentFeedback() {
 
   const [deleteTarget, setDeleteTarget] = useState(null);
   const isTeamLeader = currentUser?.role === 'Team Leader';
+  const isAdminRole = ['Admin', 'Super Admin', 'Team Leader', 'Head Tutor'].includes(currentUser?.role);
   const isTutorOnly = currentUser?.role === 'Tutor';
   const isSelfScopedRole = currentUser?.role === 'Tutor' || currentUser?.role === 'Feedback Team';
-  const canDelete = isTutorOnly || hasPermission('student_feedback_delete');
+  const canDelete = isTutorOnly || isAdminRole || hasPermission('student_feedback_delete') || hasPermission('weekly_feedback');
 
-  // Muat daftar tutor (ringan) & kategori performa sekali saat mount
   useEffect(() => {
     if (!currentUser?.id) return;
 
@@ -123,7 +134,6 @@ export default function StudentFeedback() {
     loadMasterData();
   }, [currentUser?.id, isSelfScopedRole]);
 
-  // Tarik FeedbackRecord HANYA jika role Tutor/Feedback Team atau jika tutor sudah dipilih
   useEffect(() => {
     if (!currentUser?.id) return;
 
@@ -233,23 +243,39 @@ export default function StudentFeedback() {
   };
 
   const handleDelete = (r) => {
-    const allowed = (canDelete && !isTutorOnly) || (isTutorOnly && r.tutor_id === currentUser?.id);
+    const allowed = canDelete || r.tutor_id === currentUser?.id;
     if (!allowed) {
       toast.error('Delete not allowed', { description: 'You do not have permission to delete this feedback record.' });
       return;
     }
-    setDeleteTarget(r.id);
+    setDeleteTarget(r);
   };
 
   const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
     try {
-      const { error } = await supabase.from('FeedbackRecord').delete().eq('id', deleteTarget);
+      let query = supabase.from('FeedbackRecord').delete();
+      if (deleteTarget.id) {
+        query = query.eq('id', deleteTarget.id);
+      } else {
+        if (deleteTarget.student_name) query = query.eq('student_name', deleteTarget.student_name);
+        if (deleteTarget.class_code) query = query.eq('class_code', deleteTarget.class_code);
+        if (deleteTarget.record_date) query = query.eq('record_date', deleteTarget.record_date);
+        if (deleteTarget.created_date) query = query.eq('created_date', deleteTarget.created_date);
+        if (deleteTarget.tutor_id) query = query.eq('tutor_id', deleteTarget.tutor_id);
+      }
+      const { error } = await query;
       if (error) throw error;
+
+      setAllRecords((prev) => prev.filter((item) => !isSameFeedback(item, deleteTarget)));
+      setRecords((prev) => prev.filter((item) => !isSameFeedback(item, deleteTarget)));
       setDeleteTarget(null);
-      if (activeTutorId) loadDataByTutor(activeTutorId);
       toast.success('Feedback deleted');
     } catch (err) {
       toast.error('Failed to delete: ' + err.message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -288,11 +314,11 @@ export default function StudentFeedback() {
         </div>
         <div className="flex flex-wrap gap-2">
           {!isTutorOnly && (
-            <Button variant="outline" onClick={() => setExportOpen(true)} className="border-border gap-2">
+            <Button type="button" variant="outline" onClick={() => setExportOpen(true)} className="border-border gap-2">
               <FileSpreadsheet className="w-4 h-4" /> Export Excel
             </Button>
           )}
-          <Button onClick={openCreate} className="bg-primary hover:bg-primary/90 gap-2">
+          <Button type="button" onClick={openCreate} className="bg-primary hover:bg-primary/90 gap-2">
             <Plus className="w-4 h-4" /> Add Feedback
           </Button>
         </div>
@@ -393,6 +419,7 @@ export default function StudentFeedback() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           {isTeamLeader && (
             <Button
+              type="button"
               variant={filterMyOnly ? 'default' : 'outline'}
               size="sm"
               onClick={() => {
@@ -415,6 +442,7 @@ export default function StudentFeedback() {
                 {records.length} of {allRecords.length} records shown
               </span>
               <Button
+                type="button"
                 size="sm"
                 variant="ghost"
                 onClick={() => {
@@ -477,18 +505,17 @@ export default function StudentFeedback() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {paginatedRecords.map((r) => {
+                    {paginatedRecords.map((r, idx) => {
                       const stars = r.point || 0;
                       const isSafeProjectLink = /^https?:\/\//i.test((r.project_link || '').trim());
                       const presDecoded = decodePerfValue(r.presence);
                       const invDecoded = decodePerfValue(r.involvement_difficulty);
                       const taskDecoded = decodePerfValue(r.task_completion);
                       const canEditRow = !isTutorOnly || r.tutor_id === currentUser?.id;
-                      const canDeleteRow =
-                        (canDelete && !isTutorOnly) || (isTutorOnly && r.tutor_id === currentUser?.id);
+                      const canDeleteRow = canDelete || r.tutor_id === currentUser?.id;
 
                       return (
-                        <tr key={r.id || r.created_date} className="hover:bg-secondary/30 transition-colors">
+                        <tr key={r.id || `${r.student_name}_${r.record_date}_${idx}`} className="hover:bg-secondary/30 transition-colors">
                           <td className="px-4 py-3">
                             <div className="font-semibold text-foreground">{r.student_name || '—'}</div>
                             <div className="text-xs text-muted-foreground">{r.class_code || '—'}</div>
@@ -537,6 +564,7 @@ export default function StudentFeedback() {
                             <div className="inline-flex items-center gap-1">
                               {canEditRow && (
                                 <Button
+                                  type="button"
                                   size="sm"
                                   variant="ghost"
                                   onClick={() => openEdit(r)}
@@ -548,16 +576,18 @@ export default function StudentFeedback() {
                               )}
                               {canDeleteRow && (
                                 <Button
+                                  type="button"
                                   size="sm"
                                   variant="ghost"
                                   onClick={() => handleDelete(r)}
-                                  className="w-7 h-7 p-0 hover:bg-destructive/20 hover:text-destructive"
+                                  className="w-7 h-7 p-0 text-destructive hover:bg-destructive/20 hover:text-destructive"
                                   title="Delete"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </Button>
                               )}
                               <Button
+                                type="button"
                                 size="sm"
                                 variant="ghost"
                                 onClick={() => handlePreview(r)}
@@ -580,6 +610,7 @@ export default function StudentFeedback() {
           {totalPages > 1 && (
             <div className="flex items-center justify-center gap-1.5 py-4">
               <Button
+                type="button"
                 variant="outline"
                 size="icon"
                 onClick={() => setCurrentPage(1)}
@@ -590,6 +621,7 @@ export default function StudentFeedback() {
               </Button>
 
               <Button
+                type="button"
                 variant="outline"
                 size="icon"
                 onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
@@ -611,6 +643,7 @@ export default function StudentFeedback() {
                 const isActive = page === currentPage;
                 return (
                   <Button
+                    type="button"
                     key={page}
                     variant={isActive ? 'default' : 'outline'}
                     onClick={() => setCurrentPage(page)}
@@ -626,6 +659,7 @@ export default function StudentFeedback() {
               })}
 
               <Button
+                type="button"
                 variant="outline"
                 size="icon"
                 onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
@@ -636,6 +670,7 @@ export default function StudentFeedback() {
               </Button>
 
               <Button
+                type="button"
                 variant="outline"
                 size="icon"
                 onClick={() => setCurrentPage(totalPages)}
@@ -676,15 +711,40 @@ export default function StudentFeedback() {
         decodePerfValue={decodePerfValue}
       />
 
-      <DeleteConfirmDialog
-        open={!!deleteTarget}
-        onOpenChange={(v) => {
-          if (!v) setDeleteTarget(null);
-        }}
-        onConfirm={confirmDelete}
-        title="Delete Feedback Record"
-        description="Are you sure you want to delete this feedback record? This action cannot be undone."
-      />
+      {/* Modal Konfirmasi Hapus (Self-contained, pasti muncul & responsif) */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-card border border-border rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-semibold text-foreground">Delete Feedback Record</h3>
+              <p className="text-sm text-muted-foreground">
+                Are you sure you want to delete feedback for{' '}
+                <span className="font-medium text-foreground">{deleteTarget.student_name || 'this student'}</span>? This action cannot be undone.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={confirmDelete}
+                disabled={deleting}
+                className="gap-2"
+              >
+                {deleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                Delete
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
