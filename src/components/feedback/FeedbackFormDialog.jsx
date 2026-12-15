@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Loader2, Users, User, CheckCircle2, Sparkles, ArrowRight } from 'lucide-react';
+import { Loader2, Users, User, CheckCircle2, Sparkles, ArrowRight, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import StarPointInput from './StarPointInput';
 import PerformancePointPicker from './PerformancePointPicker';
@@ -51,6 +51,21 @@ const EMPTY_FORM = {
   record_month: new Date().getMonth() + 1,
   record_year: new Date().getFullYear(),
 };
+
+function isValidProjectUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed === '-' || trimmed === '—') return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      Boolean(parsed.hostname) &&
+      parsed.hostname.includes('.')
+    );
+  } catch {
+    return false;
+  }
+}
 
 export default function FeedbackFormDialog({ open, onOpenChange, editing, processTask, onSaved }) {
   const { currentUser } = useAppAuth();
@@ -314,6 +329,9 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
   }, [classHistoryRecords, form.class_code, processTask?.id, evaluatedNamesInSession]);
 
   const courseSelected = !!form.course_category_id;
+  const projectLinkTrimmed = (form.project_link || '').trim();
+  const projectUrlValid = isValidProjectUrl(projectLinkTrimmed);
+  const showProjectUrlWarning = projectLinkTrimmed.length > 0 && !projectUrlValid;
 
   const requiredComplete =
     !!form.student_name?.trim() &&
@@ -322,7 +340,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     !!form.class_code?.trim() &&
     !!form.tutor_id &&
     Number(form.point) > 0 &&
-    !!form.project_link?.trim() &&
+    projectUrlValid &&
     !!form.presence &&
     !!form.involvement_difficulty &&
     !!form.task_completion;
@@ -348,7 +366,6 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     if (words.length <= MAX_NOTE_WORDS) {
       set('tutor_note', val);
     } else {
-      // Potong otomatis tepat di batas maksimal kata jika tutor menempelkan teks terlalu panjang
       const capped = words.slice(0, MAX_NOTE_WORDS).join(' ');
       set('tutor_note', capped);
       toast.warning(`Maximum ${MAX_NOTE_WORDS} words allowed for Tutor's Note`);
@@ -375,7 +392,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     const saveForm = {
       ...form,
       student_name: studentName,
-      project_link: form.project_link.trim(),
+      project_link: projectLinkTrimmed,
       presence: bakePerf(form.presence),
       involvement_difficulty: bakePerf(form.involvement_difficulty),
       task_completion: bakePerf(form.task_completion),
@@ -470,9 +487,15 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
 
   const handleSubmitClick = (e, keepOpenForNext = false) => {
     e.preventDefault();
+    if (!projectUrlValid) {
+      toast.error('Invalid Project URL', {
+        description: 'Project Link must be a valid URL starting with https:// or http:// (cannot be "-" or plain text).',
+      });
+      return;
+    }
     if (!requiredComplete) {
       toast.error('Incomplete Form', {
-        description: 'Please ensure Student Name, Course, Month, Class Code, Rating Star, Project Link, Presence, Involvement, & Task Completion are filled in.',
+        description: 'Please ensure Student Name, Course, Month, Class Code, Rating Star, Project Link (valid URL), Presence, Involvement, & Task Completion are filled in.',
       });
       return;
     }
@@ -615,12 +638,19 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
 
           <Field label="Project (Link) *">
             <Input
+              type="url"
               value={form.project_link}
               onChange={e => set('project_link', e.target.value)}
-              placeholder="https://..."
+              placeholder="https://scratch.mit.edu/projects/..."
               required
-              className="bg-muted border-border"
+              className={`bg-muted ${showProjectUrlWarning ? 'border-destructive focus-visible:ring-destructive' : 'border-border'}`}
             />
+            {showProjectUrlWarning && (
+              <p className="text-xs text-destructive flex items-center gap-1.5 mt-1 font-medium">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>Project must be a valid URL starting with https:// or http:// (cannot be "-" or plain text).</span>
+              </p>
+            )}
           </Field>
 
           <Field label="Module Topic">
@@ -731,7 +761,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           <div className="flex flex-col items-end gap-2 pt-2 pb-4">
             {!requiredComplete && (
               <p className="text-xs text-amber-600 text-right font-medium">
-                ⚠️ Please complete all required fields (*) including Student Name, Course, Month, Class Code, Rating Star, Project Link, Presence, Involvement, & Task.
+                ⚠️ Please complete all required fields (*) including Student Name, Course, Month, Class Code, Rating Star, Project Link (valid URL), Presence, Involvement, & Task.
               </p>
             )}
             <div className="flex flex-wrap justify-end gap-2.5 w-full sm:w-auto">
