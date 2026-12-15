@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { useAppAuth } from '@/lib/AppAuthContext';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -30,16 +31,42 @@ function parseJsonObject(val) {
   if (!val) return {};
   if (typeof val === 'object' && !Array.isArray(val)) return val;
   if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed || trimmed === 'null' || trimmed === 'undefined' || trimmed === '""' || trimmed === '{}') {
+      return {};
+    }
     try {
-      const parsed = JSON.parse(val);
-      if (typeof parsed === 'string') return parseJsonObject(parsed);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      let parsed = JSON.parse(trimmed);
+      while (typeof parsed === 'string') {
+        parsed = JSON.parse(parsed);
+      }
+      if (Array.isArray(parsed)) {
+        const obj = {};
+        parsed.forEach((item, idx) => {
+          if (item && typeof item === 'object') {
+            const k = item.aspect_name || item.name || item.aspect || item.aspect_id || item.id || String(idx);
+            obj[k] = item;
+          } else if (typeof item === 'number') {
+            obj[String(idx)] = item;
+          }
+        });
+        return obj;
+      }
+      return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
       return {};
     }
   }
   return {};
 }
+
+const normalizeText = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .replace(/^\d+[\.\)\-\s]+/, '')
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 
 const generateRowId = () =>
   typeof crypto !== 'undefined' && crypto.randomUUID
@@ -57,10 +84,13 @@ const EMPTY_FORM = {
 
 export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tutors = [], onSaved }) {
   const { toast } = useToast();
+  const { currentUser } = useAppAuth();
   const [aspects, setAspects] = useState([]);
+  const [freshRecord, setFreshRecord] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
 
+  // 1. Muat daftar aspek QC
   useEffect(() => {
     if (!open) return;
     supabase
@@ -73,57 +103,162 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
       });
   }, [open]);
 
-  // Sinkronkan form saat dialog dibuka atau daftar admins/tutors/aspects selesai dimuat
+  // 2. Ambil baris lengkap langsung dari D1 saat mode Edit dibuka
   useEffect(() => {
-    if (!open) return;
-
-    if (!editing) {
-      setForm(EMPTY_FORM);
+    if (!open || !editing) {
+      setFreshRecord(null);
       return;
     }
 
-    const parsedScores = parseJsonObject(editing.aspect_scores);
+    let cancelled = false;
+    setFreshRecord(editing);
 
-    // Resolve Admin QC berdasarkan ID atau Nama
+    if (editing.id) {
+      supabase
+        .from('QCRecord')
+        .select('*')
+        .eq('id', editing.id)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!cancelled && data) {
+            setFreshRecord({ ...editing, ...data });
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, editing]);
+
+  // 3. Hidrasi seluruh field form (Admin QC, Tutor, dan Skor Per-Aspek)
+  useEffect(() => {
+    if (!open) return;
+
+    const target = freshRecord || editing;
+    if (!target) {
+      setForm({
+        ...EMPTY_FORM,
+        admin_qc_id: currentUser?.id ? String(currentUser.id) : '',
+        admin_qc_name: currentUser?.full_name || '',
+      });
+      return;
+    }
+
+    const rawScores = {
+      ...parseJsonObject(target.manual_assessments),
+      ...parseJsonObject(target.qc_assessments),
+      ...parseJsonObject(target.aspect_scores),
+    };
+
+    const hydratedScores = { ...rawScores };
+
+    if (aspects.length > 0) {
+      const rawKeys = Object.keys(rawScores);
+      const rawValues = Object.values(rawScores);
+
+      aspects.forEach((asp, idx) => {
+        let entry = null;
+
+        if (rawScores[asp.aspect_name] !== undefined) {
+          entry = rawScores[asp.aspect_name];
+        } else if (rawScores[String(asp.id)] !== undefined) {
+          entry = rawScores[String(asp.id)];
+        } else {
+          const targetNorm = normalizeText(asp.aspect_name);
+          const matchedKey = rawKeys.find((k) => {
+            const kNorm = normalizeText(k);
+            return (
+              kNorm === targetNorm ||
+              (targetNorm && kNorm && (kNorm.includes(targetNorm) || targetNorm.includes(kNorm)))
+            );
+          });
+
+          if (matchedKey) {
+            entry = rawScores[matchedKey];
+          } else if (rawKeys.length === aspects.length && rawKeys.every((k) => /^\d+$/.test(k))) {
+            entry = rawValues[idx];
+          }
+        }
+
+        let pt = 0;
+        let desc = '';
+        if (entry !== null && entry !== undefined) {
+          if (typeof entry === 'object') {
+            pt = Number(entry.point ?? entry.score ?? entry.value ?? entry.rating ?? 0) || 0;
+            desc = entry.description || entry.note || '';
+          } else {
+            pt = Number(entry) || 0;
+          }
+        }
+
+        if (pt >= 1 && pt <= 5) {
+          const roundedPt = Math.round(pt);
+          hydratedScores[asp.aspect_name] = {
+            point: roundedPt,
+            description: desc || asp[`score_${roundedPt}_description`] || '',
+          };
+        }
+      });
+
+      // Fallback cerdas: jika record lama D1 memiliki evaluation_score tapi JSON aspek kosong
+      const hasAnyPoint = aspects.some((asp) => (hydratedScores[asp.aspect_name]?.point || 0) > 0);
+      if (!hasAnyPoint && target.evaluation_score !== null && target.evaluation_score !== undefined && Number(target.evaluation_score) > 0) {
+        const targetScore = Number(target.evaluation_score);
+        const estPoint = Math.min(5, Math.max(1, Math.round((targetScore / 100) * 5)));
+        aspects.forEach((asp) => {
+          hydratedScores[asp.aspect_name] = {
+            point: estPoint,
+            description: asp[`score_${estPoint}_description`] || '',
+          };
+        });
+      }
+    }
+
+    // Resolve Admin QC berdasarkan ID, Nama, atau created_by_id
     const matchedAdmin =
-      admins.find(a => editing.admin_qc_id && String(a.id) === String(editing.admin_qc_id)) ||
-      admins.find(a => editing.admin_qc_name && a.full_name?.toLowerCase().trim() === editing.admin_qc_name.toLowerCase().trim());
+      admins.find(a => target.admin_qc_id && String(a.id) === String(target.admin_qc_id)) ||
+      admins.find(a => target.created_by_id && String(a.id) === String(target.created_by_id)) ||
+      admins.find(a => target.admin_qc_name && a.full_name?.toLowerCase().trim() === target.admin_qc_name.toLowerCase().trim());
 
     const resolvedAdminId = matchedAdmin
       ? String(matchedAdmin.id)
-      : (editing.admin_qc_id ? String(editing.admin_qc_id) : (editing.admin_qc_name ? `legacy_admin:${editing.admin_qc_name}` : ''));
+      : (target.admin_qc_id
+          ? String(target.admin_qc_id)
+          : (target.admin_qc_name
+              ? `legacy_admin:${target.admin_qc_name}`
+              : (currentUser?.id ? String(currentUser.id) : '')));
 
-    const resolvedAdminName = matchedAdmin?.full_name || editing.admin_qc_name || '';
+    const resolvedAdminName = matchedAdmin?.full_name || target.admin_qc_name || currentUser?.full_name || '';
 
     // Resolve Tutor berdasarkan ID atau Nama
     const matchedTutor =
-      tutors.find(t => editing.tutor_id && String(t.id) === String(editing.tutor_id)) ||
-      tutors.find(t => editing.tutor_name && t.full_name?.toLowerCase().trim() === editing.tutor_name.toLowerCase().trim());
+      tutors.find(t => target.tutor_id && String(t.id) === String(target.tutor_id)) ||
+      tutors.find(t => target.tutor_name && t.full_name?.toLowerCase().trim() === target.tutor_name.toLowerCase().trim());
 
     const resolvedTutorId = matchedTutor
       ? String(matchedTutor.id)
-      : (editing.tutor_id ? String(editing.tutor_id) : (editing.tutor_name ? `legacy_tutor:${editing.tutor_name}` : ''));
+      : (target.tutor_id ? String(target.tutor_id) : (target.tutor_name ? `legacy_tutor:${target.tutor_name}` : ''));
 
-    const resolvedTutorName = matchedTutor?.full_name || editing.tutor_name || '';
+    const resolvedTutorName = matchedTutor?.full_name || target.tutor_name || '';
 
     setForm({
       ...EMPTY_FORM,
-      ...editing,
+      ...target,
       admin_qc_id: resolvedAdminId,
       admin_qc_name: resolvedAdminName,
       tutor_id: resolvedTutorId,
       tutor_name: resolvedTutorName,
-      tutor_photo: matchedTutor?.photo_url || editing.tutor_photo || '',
-      tutor_telegram: matchedTutor?.telegram_account || editing.tutor_telegram || '',
-      period: Number(editing.period) || 1,
-      period_month: Number(editing.period_month) || new Date().getMonth() + 1,
-      period_year: Number(editing.period_year) || new Date().getFullYear(),
-      record_date: editing.record_date ? String(editing.record_date).slice(0, 10) : TODAY,
-      aspect_scores: parsedScores,
+      tutor_photo: matchedTutor?.photo_url || target.tutor_photo || '',
+      tutor_telegram: matchedTutor?.telegram_account || target.tutor_telegram || '',
+      period: Number(target.period) || 1,
+      period_month: Number(target.period_month) || new Date().getMonth() + 1,
+      period_year: Number(target.period_year) || new Date().getFullYear(),
+      record_date: target.record_date ? String(target.record_date).slice(0, 10) : TODAY,
+      aspect_scores: hydratedScores,
     });
-  }, [editing, open, admins, tutors]);
+  }, [editing, freshRecord, open, admins, tutors, aspects, currentUser]);
 
-  // Daftar opsi dropdown dengan fallback jika admin/tutor lama tidak ada di daftar aktif
   const adminOptions = useMemo(() => {
     if (!form.admin_qc_id || admins.some(a => String(a.id) === String(form.admin_qc_id))) {
       return admins;
@@ -144,34 +279,19 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
     ];
   }, [tutors, form.tutor_id, form.tutor_name]);
 
-  const findAspectEntry = (scoresObj, asp) => {
-    if (!scoresObj || typeof scoresObj !== 'object') return null;
-
-    // 1. Cocokkan langsung berdasarkan aspect_name atau id
-    if (scoresObj[asp.aspect_name] !== undefined) return scoresObj[asp.aspect_name];
-    if (scoresObj[String(asp.id)] !== undefined) return scoresObj[String(asp.id)];
-
-    // 2. Cocokkan case-insensitive / trim pada key
-    const targetName = (asp.aspect_name || '').toLowerCase().trim();
-    const matchedKey = Object.keys(scoresObj).find(
-      k => k.toLowerCase().trim() === targetName || String(k).trim() === String(asp.id).trim()
-    );
-    return matchedKey ? scoresObj[matchedKey] : null;
-  };
-
   const getScoreOf = (asp) => {
     const scoresObj = parseJsonObject(form.aspect_scores);
-    const entry = findAspectEntry(scoresObj, asp);
+    const entry = scoresObj[asp.aspect_name] ?? scoresObj[String(asp.id)];
     if (entry === null || entry === undefined) return 0;
     if (typeof entry === 'object') {
-      return Number(entry.point ?? entry.score ?? entry.value ?? 0) || 0;
+      return Number(entry.point ?? entry.score ?? entry.value ?? entry.rating ?? 0) || 0;
     }
     return Number(entry) || 0;
   };
 
   const calcScore = () => {
-    if (aspects.length === 0 && editing?.evaluation_score != null) {
-      return Number(editing.evaluation_score) || 0;
+    if (aspects.length === 0 && (freshRecord || editing)?.evaluation_score != null) {
+      return Number((freshRecord || editing).evaluation_score) || 0;
     }
     let total = 0;
     aspects.forEach(asp => {
@@ -219,12 +339,13 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
   };
 
   const applyEditFilter = (query) => {
-    if (editing?.id) return query.eq('id', editing.id);
+    const target = freshRecord || editing;
+    if (target?.id) return query.eq('id', target.id);
     let q = query;
-    if (editing?.tutor_id) q = q.eq('tutor_id', editing.tutor_id);
-    if (editing?.period) q = q.eq('period', Number(editing.period));
-    if (editing?.period_month) q = q.eq('period_month', Number(editing.period_month));
-    if (editing?.period_year) q = q.eq('period_year', Number(editing.period_year));
+    if (target?.tutor_id) q = q.eq('tutor_id', target.tutor_id);
+    if (target?.period) q = q.eq('period', Number(target.period));
+    if (target?.period_month) q = q.eq('period_month', Number(target.period_month));
+    if (target?.period_year) q = q.eq('period_year', Number(target.period_year));
     return q;
   };
 
@@ -234,12 +355,12 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
     const autoNotes = generateAutoNotes();
     setSaving(true);
     const nowIso = new Date().toISOString();
+    const target = freshRecord || editing;
 
-    const cleanTutorId = String(form.tutor_id || '').startsWith('legacy_tutor:') ? (editing?.tutor_id || '') : form.tutor_id;
-    const cleanAdminId = String(form.admin_qc_id || '').startsWith('legacy_admin:') ? (editing?.admin_qc_id || '') : form.admin_qc_id;
+    const cleanTutorId = String(form.tutor_id || '').startsWith('legacy_tutor:') ? (target?.tutor_id || '') : form.tutor_id;
+    const cleanAdminId = String(form.admin_qc_id || '').startsWith('legacy_admin:') ? (target?.admin_qc_id || '') : form.admin_qc_id;
 
-    // Normalisasi aspect_scores agar tersimpan rapi dengan key aspect_name
-    const normalizedScores = { ...parseJsonObject(form.aspect_scores) };
+    const normalizedScores = {};
     aspects.forEach(asp => {
       const currentVal = getScoreOf(asp);
       if (currentVal > 0) {
@@ -251,7 +372,7 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
     });
 
     const payload = {
-      id: editing?.id || generateRowId(),
+      id: target?.id || generateRowId(),
       admin_qc_id: cleanAdminId,
       admin_qc_name: form.admin_qc_name,
       tutor_id: cleanTutorId,
@@ -263,23 +384,28 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
       period_year: Number(form.period_year),
       record_date: form.record_date || TODAY,
       aspect_scores: normalizedScores,
-      notes: form.notes || '',
       evaluation_score: score,
       final_grade: grade,
       auto_generated_notes: autoNotes,
+      notes: form.notes || '',
+      is_sample: 0,
       updated_date: nowIso,
     };
 
     try {
-      if (editing) {
-        if (!editing.id && !editing.tutor_id) {
+      if (target) {
+        if (!target.id && !target.tutor_id) {
           throw new Error('Cannot safely identify QC record to update (missing ID).');
         }
         const { error } = await applyEditFilter(supabase.from('QCRecord').update(payload));
         if (error) throw error;
         toast({ title: 'QC record updated', description: `Evaluation for ${payload.tutor_name} has been updated.` });
       } else {
-        const { error } = await supabase.from('QCRecord').insert([{ ...payload, created_date: nowIso }]);
+        const { error } = await supabase.from('QCRecord').insert([{
+          ...payload,
+          created_date: nowIso,
+          created_by_id: cleanAdminId || (currentUser?.id ? String(currentUser.id) : null),
+        }]);
         if (error) throw error;
         toast({ title: 'QC record created', description: `Evaluation for ${payload.tutor_name} has been saved.` });
       }
@@ -393,7 +519,7 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
               <Label className="text-sm font-semibold">Evaluation Aspects</Label>
               {aspects.map((asp, i) => {
                 const selectedScore = getScoreOf(asp);
-                const entry = findAspectEntry(parsedScores, asp);
+                const entry = parsedScores[asp.aspect_name] ?? parsedScores[String(asp.id)];
                 const desc = selectedScore
                   ? ((entry && typeof entry === 'object' ? entry.description : null) || asp[`score_${selectedScore}_description`])
                   : null;
