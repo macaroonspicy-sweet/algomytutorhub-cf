@@ -52,7 +52,7 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
         course_name: editing.course_name || '',
         tutor_id: editing.tutor_id ? String(editing.tutor_id) : '',
         tutor_name: editing.tutor_name || '',
-        student_count: editing.student_count || 1,
+        student_count: Math.max(Number(editing.student_count) || 1, 1),
         lesson_number: existingLesson,
         month: existingMonth,
         week_start_date: editing.week_start_date?.slice(0, 10) || new Date().toISOString().slice(0, 10),
@@ -93,8 +93,11 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
     }
     let q = query;
     if (editing?.class_name) q = q.eq('class_name', editing.class_name);
-    if (editing?.week_start_date) q = q.eq('week_start_date', editing.week_start_date);
-    if (editing?.tutor_name) q = q.eq('tutor_name', editing.tutor_name);
+    if (editing?.tutor_id) q = q.eq('tutor_id', editing.tutor_id);
+    else if (editing?.tutor_name) q = q.eq('tutor_name', editing.tutor_name);
+    if (editing?.week_start_date) {
+      q = q.like('week_start_date', `${String(editing.week_start_date).slice(0, 10)}%`);
+    }
     return q;
   };
 
@@ -110,6 +113,7 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
 
       const normalizedStatus = (formData.status || 'pending').toLowerCase();
       const isCompleted = normalizedStatus === 'completed';
+      const parsedStudentCount = Math.max(parseInt(formData.student_count, 10) || 1, 1);
       const nowIso = new Date().toISOString();
 
       const payload = {
@@ -118,16 +122,16 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
         course_name: formData.course_name,
         tutor_id: formData.tutor_id,
         tutor_name: formData.tutor_name,
-        student_count: formData.student_count,
+        student_count: parsedStudentCount,
         lesson_number: parsedLesson,
         month: computedMonth || null,
         week_start_date: formData.week_start_date,
         week_end_date: formData.week_end_date,
         status: normalizedStatus,
-        is_done: isCompleted,
+        is_done: isCompleted ? 1 : 0,
         ...(isCompleted
           ? {
-              completed_count: formData.student_count || 1,
+              completed_count: parsedStudentCount,
               completed_at: editing?.completed_at || nowIso,
               completed_date: editing?.completed_date || nowIso,
             }
@@ -146,17 +150,28 @@ export default function AssignmentFormDialog({ open, onOpenChange, editing, tuto
           throw new Error('Cannot safely identify row to update (missing row ID).');
         }
 
-        let { error } = await applyEditFilter(
+        let { data: updatedRows, error } = await applyEditFilter(
           supabase.from('WeeklyFeedbackAssignment').update(payload)
-        );
+        ).select();
+
         if (error && /lesson_number|month/i.test(error.message)) {
           const { lesson_number, month, ...fallbackPayload } = payload;
-          ({ error } = await applyEditFilter(
+          ({ data: updatedRows, error } = await applyEditFilter(
             supabase.from('WeeklyFeedbackAssignment').update(fallbackPayload)
-          ));
+          ).select());
         }
         if (error) throw error;
-        toast.success('Assignment updated');
+
+        // Fallback jika baris lama tidak cocok karena perbedaan format week_start_date
+        if (!updatedRows || updatedRows.length === 0) {
+          let fallbackQuery = supabase.from('WeeklyFeedbackAssignment').update(payload);
+          if (editing.class_name) fallbackQuery = fallbackQuery.eq('class_name', editing.class_name);
+          if (editing.tutor_id) fallbackQuery = fallbackQuery.eq('tutor_id', editing.tutor_id);
+          const { error: fbErr } = await fallbackQuery;
+          if (fbErr) throw fbErr;
+        }
+
+        toast.success(`Assignment updated (${parsedStudentCount} ${parsedStudentCount > 1 ? 'kids' : 'kid'})`);
       } else {
         payload.created_date = nowIso;
         let { error } = await supabase.from('WeeklyFeedbackAssignment').insert([payload]);

@@ -31,6 +31,11 @@ const resolveMonthFromItem = (item, existingRecordCount = 0) => {
   return `Month ${existingRecordCount + 1}`;
 };
 
+const resolveStudentCount = (item) => {
+  const count = Number(item?.student_count ?? item?.students_count ?? 1);
+  return Number.isFinite(count) && count > 1 ? Math.floor(count) : 1;
+};
+
 export default function MyWeeklyFeedbackPanel() {
   const { currentUser } = useAppAuth();
   const [assignments, setAssignments] = useState([]);
@@ -44,9 +49,11 @@ export default function MyWeeklyFeedbackPanel() {
   const getEffectiveStatus = (item) => {
     const raw = (item.status || '').toLowerCase().trim();
     if (raw === 'rescheduled' || raw === 'postponed') return 'rescheduled';
-    const total = Math.max(Number(item.student_count) || 1, 1);
+    const total = resolveStudentCount(item);
     const done = Number(item.completed_count) || 0;
-    if (raw === 'completed' || item.is_done || done >= total) return 'completed';
+    if (raw === 'completed' || item.is_done === true || Number(item.is_done) === 1 || done >= total) {
+      return 'completed';
+    }
     if (raw === 'in_progress' || done > 0) return 'in_progress';
     return assignmentStatus(item);
   };
@@ -88,6 +95,7 @@ export default function MyWeeklyFeedbackPanel() {
             ).length;
             return {
               ...item,
+              student_count: resolveStudentCount(item),
               month: resolveMonthFromItem(item, prevCount),
             };
           });
@@ -113,12 +121,14 @@ export default function MyWeeklyFeedbackPanel() {
       const actionAt = new Date().toISOString();
       const actionBy = currentUser?.full_name || currentUser?.name || 'Tutor';
       const isDoneTarget = targetStatus === 'completed';
+      const totalKids = resolveStudentCount(item);
 
       let query = supabase
         .from('WeeklyFeedbackAssignment')
         .update({
           status: targetStatus,
-          is_done: isDoneTarget,
+          is_done: isDoneTarget ? 1 : 0,
+          ...(isDoneTarget ? { completed_count: totalKids } : {}),
           completed_by_name: actionBy,
           completed_at: actionAt,
           completed_date: isDoneTarget ? actionAt : null,
@@ -129,7 +139,7 @@ export default function MyWeeklyFeedbackPanel() {
         query = query.eq('id', item.id);
       } else {
         if (item.class_name) query = query.eq('class_name', item.class_name);
-        if (item.week_start_date) query = query.eq('week_start_date', item.week_start_date);
+        if (item.week_start_date) query = query.like('week_start_date', `${String(item.week_start_date).slice(0, 10)}%`);
         if (item.tutor_name) query = query.eq('tutor_name', item.tutor_name);
       }
 
@@ -204,7 +214,7 @@ export default function MyWeeklyFeedbackPanel() {
               const isInProgress = st === 'in_progress';
               const isResolved = isDone || isRescheduled;
 
-              const totalKids = Math.max(Number(item.student_count) || 1, 1);
+              const totalKids = resolveStudentCount(item);
               const doneKids = Math.min(Number(item.completed_count) || 0, totalKids);
               const isGroup = totalKids > 1;
 

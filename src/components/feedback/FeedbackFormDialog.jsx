@@ -1,17 +1,3 @@
-const db = globalThis.__B44_DB__ || { 
-  auth: { isAuthenticated: async () => false, me: async () => null }, 
-  entities: new Proxy({}, { 
-    get: () => ({ 
-      filter: async () => [], 
-      get: async () => null, 
-      create: async () => ({}), 
-      update: async () => ({}), 
-      delete: async () => ({}) 
-    }) 
-  }), 
-  integrations: { Core: { UploadFile: async () => ({ file_url: '' }) } } 
-};
-
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -67,6 +53,11 @@ function isValidProjectUrl(rawUrl) {
   }
 }
 
+const resolveTaskStudentCount = (task) => {
+  const count = Number(task?.student_count ?? task?.students_count ?? 1);
+  return Number.isFinite(count) && count > 1 ? Math.floor(count) : 1;
+};
+
 export default function FeedbackFormDialog({ open, onOpenChange, editing, processTask, onSaved }) {
   const { currentUser } = useAppAuth();
   const [form, setForm] = useState(EMPTY_FORM);
@@ -107,12 +98,23 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     }
     supabase
       .from('FeedbackRecord')
-      .select('student_name, class_code, month, task_id')
+      .select('student_name, class_code, month, task_id, record_date')
       .ilike('class_code', code)
       .limit(50)
-      .then(({ data }) => setClassHistoryRecords(data || []))
+      .then(({ data }) => {
+        const list = data || [];
+        setClassHistoryRecords(list);
+
+        if (processTask?.id) {
+          const doneForTask = list.filter(
+            (r) => r.task_id && String(r.task_id) === String(processTask.id)
+          ).length;
+          const dbCompleted = Number(processTask.completed_count) || 0;
+          setSessionDoneCount((prev) => Math.max(prev, dbCompleted, doneForTask));
+        }
+      })
       .catch(() => setClassHistoryRecords([]));
-  }, [open, form.class_code, processTask?.class_code, processTask?.class_name]);
+  }, [open, form.class_code, processTask?.id, processTask?.class_code, processTask?.class_name, processTask?.completed_count]);
 
   const resolveMatchedCourse = (rawCourseName, classCodeStr) => {
     const cleanRaw = (rawCourseName || '').trim();
@@ -345,7 +347,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     !!form.involvement_difficulty &&
     !!form.task_completion;
 
-  const totalTargetStudents = processTask ? Math.max(Number(processTask.student_count) || 1, 1) : 1;
+  const totalTargetStudents = processTask ? resolveTaskStudentCount(processTask) : 1;
   const remainingStudentsAfterThis = processTask
     ? Math.max(totalTargetStudents - (sessionDoneCount + 1), 0)
     : 0;
@@ -372,10 +374,42 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     }
   };
 
+  const syncAssignmentProgress = async (targetTask, nextDoneCount, targetTotal, actionAt, actionBy) => {
+    const isAllDone = nextDoneCount >= targetTotal;
+    const updateFields = {
+      completed_count: nextDoneCount,
+      status: isAllDone ? 'completed' : 'in_progress',
+      is_done: isAllDone ? 1 : 0,
+      completed_by_name: isAllDone ? actionBy : null,
+      completed_at: isAllDone ? actionAt : null,
+      completed_date: isAllDone ? actionAt : null,
+      updated_date: actionAt,
+    };
+
+    let updateQuery = supabase.from('WeeklyFeedbackAssignment').update(updateFields);
+    if (targetTask.id) {
+      updateQuery = updateQuery.eq('id', targetTask.id);
+    } else {
+      if (targetTask.class_name) updateQuery = updateQuery.eq('class_name', targetTask.class_name);
+      if (targetTask.tutor_id) updateQuery = updateQuery.eq('tutor_id', targetTask.tutor_id);
+      if (targetTask.week_start_date) {
+        updateQuery = updateQuery.like('week_start_date', `${String(targetTask.week_start_date).slice(0, 10)}%`);
+      }
+    }
+
+    const { error } = await updateQuery;
+    if (error) {
+      console.error('Failed to update WeeklyFeedbackAssignment progress:', error.message);
+    }
+    return isAllDone;
+  };
+
   const handleSave = async (keepOpenForNext = false) => {
     setSaving(true);
     const dateParts = (form.record_date || TODAY).split('-');
     const studentName = form.student_name.trim() || 'Student';
+    const actionAt = new Date().toISOString();
+    const actionBy = currentUser?.full_name || currentUser?.name || 'Tutor';
 
     const bakePerf = (val) => {
       if (!val || !val.includes('::')) return val;
@@ -416,41 +450,21 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
 
       const { error } = await supabase.from('FeedbackRecord').insert([{
         ...saveForm,
-        created_date: new Date().toISOString(),
-        updated_date: new Date().toISOString(),
+        created_date: actionAt,
+        updated_date: actionAt,
       }]);
       if (error) throw error;
 
       // Update WeeklyFeedbackAssignment progress (x/n)
       if (processTask) {
         const newDoneCount = Math.min(sessionDoneCount + 1, totalTargetStudents);
-        const isAllDone = newDoneCount >= totalTargetStudents;
-        const actionAt = new Date().toISOString();
-        const actionBy = currentUser?.full_name || currentUser?.name || 'Tutor';
-
-        let updateQuery = supabase
-          .from('WeeklyFeedbackAssignment')
-          .update({
-            completed_count: newDoneCount,
-            status: isAllDone ? 'completed' : 'in_progress',
-            is_done: isAllDone,
-            completed_by_name: isAllDone ? actionBy : null,
-            completed_at: isAllDone ? actionAt : null,
-            completed_date: isAllDone ? actionAt : null,
-            updated_date: actionAt,
-          });
-
-        if (processTask.id) {
-          updateQuery = updateQuery.eq('id', processTask.id);
-        } else {
-          if (processTask.class_name) updateQuery = updateQuery.eq('class_name', processTask.class_name);
-          if (processTask.week_start_date) updateQuery = updateQuery.eq('week_start_date', processTask.week_start_date);
-        }
-
-        const { error: taskUpdateErr } = await updateQuery;
-        if (taskUpdateErr) {
-          console.error('Failed to update WeeklyFeedbackAssignment progress:', taskUpdateErr.message);
-        }
+        const isAllDone = await syncAssignmentProgress(
+          processTask,
+          newDoneCount,
+          totalTargetStudents,
+          actionAt,
+          actionBy
+        );
 
         if (keepOpenForNext && !isAllDone) {
           setSessionDoneCount(newDoneCount);
@@ -473,6 +487,23 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           });
           setSaving(false);
           return;
+        }
+      } else if (saveForm.class_code && saveForm.tutor_id) {
+        // Jika tutor klik "+ Add Feedback" langsung, tetap sinkronkan assignment aktif kelas tersebut jika ada
+        const { data: activeTasks } = await supabase
+          .from('WeeklyFeedbackAssignment')
+          .select('*')
+          .eq('tutor_id', saveForm.tutor_id)
+          .ilike('class_name', saveForm.class_code)
+          .neq('status', 'completed')
+          .neq('status', 'rescheduled')
+          .limit(1);
+
+        if (activeTasks && activeTasks.length > 0) {
+          const matchedTask = activeTasks[0];
+          const taskTotal = resolveTaskStudentCount(matchedTask);
+          const nextCount = Math.min((Number(matchedTask.completed_count) || 0) + 1, taskTotal);
+          await syncAssignmentProgress(matchedTask, nextCount, taskTotal, actionAt, actionBy);
         }
       }
 
