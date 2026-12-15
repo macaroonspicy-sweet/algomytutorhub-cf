@@ -96,7 +96,11 @@ export default function StudentFeedback() {
   const isAdminRole = ['Admin', 'Super Admin', 'Team Leader', 'Head Tutor'].includes(currentUser?.role);
   const isTutorOnly = currentUser?.role === 'Tutor';
   const isSelfScopedRole = currentUser?.role === 'Tutor' || currentUser?.role === 'Feedback Team';
-  const canDelete = isTutorOnly || isAdminRole || hasPermission('student_feedback_delete') || hasPermission('weekly_feedback');
+  const canDelete =
+    isTutorOnly ||
+    isAdminRole ||
+    hasPermission?.('student_feedback_delete') ||
+    hasPermission?.('weekly_feedback');
 
   useEffect(() => {
     if (!currentUser?.id) return;
@@ -106,7 +110,9 @@ export default function StudentFeedback() {
         const promises = [
           supabase
             .from('StudentPerformanceCategory')
-            .select('id, aspect_title, point_1_description, point_2_description, point_3_description, point_4_description, point_5_description, order_index')
+            .select(
+              'id, aspect_title, point_1_description, point_2_description, point_3_description, point_4_description, point_5_description, order_index'
+            )
             .order('order_index', { ascending: true }),
         ];
 
@@ -209,7 +215,20 @@ export default function StudentFeedback() {
   const uniqueCourses = [...new Set(allRecords.map((r) => r.course_name).filter(Boolean))];
   const uniqueMonths = [...new Set(allRecords.map((r) => r.month).filter(Boolean))];
   const uniqueRecordYears = [...new Set(allRecords.map((r) => r.record_year).filter(Boolean))].sort((a, b) => b - a);
-  const MONTHS_LABEL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const MONTHS_LABEL = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
 
   const decodePerfValue = (val) => {
     if (!val || !val.includes('::')) return null;
@@ -229,6 +248,7 @@ export default function StudentFeedback() {
     setEditing(null);
     setOpen(true);
   };
+
   const openEdit = (r) => {
     if (isTutorOnly && r.tutor_id !== currentUser?.id) {
       toast.error('Edit not allowed', { description: 'You can only edit your own feedback records.' });
@@ -237,12 +257,15 @@ export default function StudentFeedback() {
     setEditing(r);
     setOpen(true);
   };
+
   const handlePreview = (r) => {
     setPreviewRecord(r);
     setPreviewOpen(true);
   };
 
-  const handleDelete = (r) => {
+  const handleDeleteClick = (e, r) => {
+    e.preventDefault();
+    e.stopPropagation();
     const allowed = canDelete || r.tutor_id === currentUser?.id;
     if (!allowed) {
       toast.error('Delete not allowed', { description: 'You do not have permission to delete this feedback record.' });
@@ -259,12 +282,14 @@ export default function StudentFeedback() {
       if (deleteTarget.id) {
         query = query.eq('id', deleteTarget.id);
       } else {
+        query = query.is('id', null);
         if (deleteTarget.student_name) query = query.eq('student_name', deleteTarget.student_name);
         if (deleteTarget.class_code) query = query.eq('class_code', deleteTarget.class_code);
         if (deleteTarget.record_date) query = query.eq('record_date', deleteTarget.record_date);
         if (deleteTarget.created_date) query = query.eq('created_date', deleteTarget.created_date);
         if (deleteTarget.tutor_id) query = query.eq('tutor_id', deleteTarget.tutor_id);
       }
+
       const { error } = await query;
       if (error) throw error;
 
@@ -435,29 +460,34 @@ export default function StudentFeedback() {
             </Button>
           )}
 
-          {hasSelectedScope && (searchQuery || filterCourse !== 'all' || filterMonth !== 'all' || filterRecordMonth !== 'all' || filterRecordYear !== 'all') && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Filter className="w-3 h-3" />
-              <span>
-                {records.length} of {allRecords.length} records shown
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setSearchQuery('');
-                  setFilterCourse('all');
-                  setFilterMonth('all');
-                  setFilterRecordMonth('all');
-                  setFilterRecordYear('all');
-                }}
-                className="h-6 px-2 hover:bg-muted"
-              >
-                Clear filters
-              </Button>
-            </div>
-          )}
+          {hasSelectedScope &&
+            (searchQuery ||
+              filterCourse !== 'all' ||
+              filterMonth !== 'all' ||
+              filterRecordMonth !== 'all' ||
+              filterRecordYear !== 'all') && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Filter className="w-3 h-3" />
+                <span>
+                  {records.length} of {allRecords.length} records shown
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setFilterCourse('all');
+                    setFilterMonth('all');
+                    setFilterRecordMonth('all');
+                    setFilterRecordYear('all');
+                  }}
+                  className="h-6 px-2 hover:bg-muted"
+                >
+                  Clear filters
+                </Button>
+              </div>
+            )}
 
           {hasSelectedScope && records.length > 0 && (
             <div className="text-xs text-muted-foreground ml-auto">
@@ -515,7 +545,10 @@ export default function StudentFeedback() {
                       const canDeleteRow = canDelete || r.tutor_id === currentUser?.id;
 
                       return (
-                        <tr key={r.id || `${r.student_name}_${r.record_date}_${idx}`} className="hover:bg-secondary/30 transition-colors">
+                        <tr
+                          key={r.id || `${r.student_name}_${r.record_date}_${idx}`}
+                          className="hover:bg-secondary/30 transition-colors"
+                        >
                           <td className="px-4 py-3">
                             <div className="font-semibold text-foreground">{r.student_name || '—'}</div>
                             <div className="text-xs text-muted-foreground">{r.class_code || '—'}</div>
@@ -561,41 +594,41 @@ export default function StudentFeedback() {
                             <div className="text-[10px]">by {r.created_by_name || r.tutor_name || '—'}</div>
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
+                            <div className="inline-flex items-center gap-1 relative z-10">
                               {canEditRow && (
-                                <Button
+                                <button
                                   type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => openEdit(r)}
-                                  className="w-7 h-7 p-0 hover:bg-primary/20 hover:text-primary"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEdit(r);
+                                  }}
+                                  className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-primary/20 hover:text-primary transition-colors cursor-pointer"
                                   title="Edit"
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
-                                </Button>
+                                </button>
                               )}
                               {canDeleteRow && (
-                                <Button
+                                <button
                                   type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => handleDelete(r)}
-                                  className="w-7 h-7 p-0 text-destructive hover:bg-destructive/20 hover:text-destructive"
+                                  onClick={(e) => handleDeleteClick(e, r)}
+                                  className="inline-flex items-center justify-center w-7 h-7 rounded-md text-destructive hover:bg-destructive/20 hover:text-destructive transition-colors cursor-pointer"
                                   title="Delete"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                </Button>
+                                </button>
                               )}
-                              <Button
+                              <button
                                 type="button"
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => handlePreview(r)}
-                                className="w-7 h-7 p-0 hover:bg-secondary hover:text-foreground"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePreview(r);
+                                }}
+                                className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-secondary hover:text-foreground transition-colors cursor-pointer"
                                 title="Preview & Download PDF"
                               >
                                 <Eye className="w-3.5 h-3.5" />
-                              </Button>
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -711,36 +744,42 @@ export default function StudentFeedback() {
         decodePerfValue={decodePerfValue}
       />
 
-      {/* Modal Konfirmasi Hapus (Self-contained, pasti muncul & responsif) */}
+      {/* Modal Konfirmasi Hapus */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-card border border-border rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !deleting && setDeleteTarget(null)}
+        >
+          <div
+            className="bg-card border border-border rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="space-y-1.5">
               <h3 className="text-lg font-semibold text-foreground">Delete Feedback Record</h3>
               <p className="text-sm text-muted-foreground">
                 Are you sure you want to delete feedback for{' '}
-                <span className="font-medium text-foreground">{deleteTarget.student_name || 'this student'}</span>? This action cannot be undone.
+                <span className="font-medium text-foreground">{deleteTarget.student_name || 'this student'}</span>? This
+                action cannot be undone.
               </p>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <Button
+              <button
                 type="button"
-                variant="outline"
                 onClick={() => setDeleteTarget(null)}
                 disabled={deleting}
+                className="px-4 py-2 text-sm font-medium rounded-xl border border-border bg-card hover:bg-secondary text-foreground transition-colors disabled:opacity-50"
               >
                 Cancel
-              </Button>
-              <Button
+              </button>
+              <button
                 type="button"
-                variant="destructive"
                 onClick={confirmDelete}
                 disabled={deleting}
-                className="gap-2"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl bg-red-600 hover:bg-red-700 text-white transition-colors disabled:opacity-50"
               >
                 {deleting && <Loader2 className="w-4 h-4 animate-spin" />}
                 Delete
-              </Button>
+              </button>
             </div>
           </div>
         </div>
