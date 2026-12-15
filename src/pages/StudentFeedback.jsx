@@ -245,6 +245,7 @@ export default function StudentFeedback() {
   const activeTutorId = isSelfScopedRole ? currentUser?.id : filterMyOnly ? currentUser?.id : selectedTutor;
 
   const openCreate = () => {
+    if (isTutorOnly) return;
     setEditing(null);
     setOpen(true);
   };
@@ -337,16 +338,16 @@ export default function StudentFeedback() {
               : 'Select a tutor to view and manage student feedback records'}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {!isTutorOnly && (
+        {!isTutorOnly && (
+          <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" onClick={() => setExportOpen(true)} className="border-border gap-2">
               <FileSpreadsheet className="w-4 h-4" /> Export Excel
             </Button>
-          )}
-          <Button type="button" onClick={openCreate} className="bg-primary hover:bg-primary/90 gap-2">
-            <Plus className="w-4 h-4" /> Add Feedback
-          </Button>
-        </div>
+            <Button type="button" onClick={openCreate} className="bg-primary hover:bg-primary/90 gap-2">
+              <Plus className="w-4 h-4" /> Add Feedback
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Filter Bar */}
@@ -518,7 +519,7 @@ export default function StudentFeedback() {
             {paginatedRecords.length === 0 ? (
               <div className="p-12 text-center text-sm text-muted-foreground">
                 {isTutorOnly
-                  ? 'No feedback records yet. Please submit your class feedback via Add Feedback or the Dashboard.'
+                  ? 'No feedback records yet. Please submit your class feedback from the Dashboard.'
                   : 'No feedback records found for this tutor.'}
               </div>
             ) : (
