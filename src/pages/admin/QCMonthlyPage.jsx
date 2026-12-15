@@ -33,6 +33,34 @@ const getGrade = (score) => {
   return 'Critical';
 };
 
+function parseJsonObject(val) {
+  if (!val) return {};
+  if (typeof val === 'object' && !Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+const generateRowId = () =>
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `qcm_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+const sameTutor = (row, tutor) => {
+  if (!row || !tutor) return false;
+  if (row.tutor_id && tutor.id && String(row.tutor_id) === String(tutor.id)) return true;
+  if (row.tutor_name && tutor.full_name) {
+    return row.tutor_name.toLowerCase().trim() === tutor.full_name.toLowerCase().trim();
+  }
+  return false;
+};
+
 export default function QCMonthlyPage() {
   const { hasPermission, currentUser } = useAppAuth();
   const canDelete = hasPermission('qc_monthly_delete');
@@ -62,7 +90,6 @@ export default function QCMonthlyPage() {
 
   const years = Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 1 + i);
 
-  // Load tutor list once
   const loadTutors = useCallback(async () => {
     try {
       const { data, error } = await supabase
@@ -77,7 +104,6 @@ export default function QCMonthlyPage() {
     }
   }, []);
 
-  // Load monthly QC records & monthly evaluations for selected month/year
   const loadMonthlyData = useCallback(async () => {
     setLoading(true);
     try {
@@ -86,8 +112,7 @@ export default function QCMonthlyPage() {
           .from('QCRecord')
           .select('*')
           .eq('period_month', filterMonth)
-          .eq('period_year', filterYear)
-          .or('is_sample.is.null,is_sample.eq.false'),
+          .eq('period_year', filterYear),
         supabase
           .from('QCMonthlyEvaluation')
           .select('*')
@@ -98,12 +123,18 @@ export default function QCMonthlyPage() {
       if (recRes.error) throw recRes.error;
       if (evalRes.error) throw evalRes.error;
 
-      const sortedRecs = [...(recRes.data || [])].sort(
-        (a, b) => new Date(b.created_date || b.record_date || 0) - new Date(a.created_date || a.record_date || 0)
-      );
-      const sortedEvals = [...(evalRes.data || [])].sort(
-        (a, b) => new Date(b.created_date || b.record_date || 0) - new Date(a.created_date || a.record_date || 0)
-      );
+      const sortedRecs = (recRes.data || [])
+        .filter((r) => !r.is_sample)
+        .map((r) => ({ ...r, aspect_scores: parseJsonObject(r.aspect_scores) }))
+        .sort(
+          (a, b) => new Date(b.created_date || b.record_date || 0) - new Date(a.created_date || a.record_date || 0)
+        );
+
+      const sortedEvals = (evalRes.data || [])
+        .map((e) => ({ ...e, monthly_aspect_scores: parseJsonObject(e.monthly_aspect_scores) }))
+        .sort(
+          (a, b) => new Date(b.created_date || b.record_date || 0) - new Date(a.created_date || a.record_date || 0)
+        );
 
       setRecords(sortedRecs);
       setMonthlyEvals(sortedEvals);
@@ -133,78 +164,95 @@ export default function QCMonthlyPage() {
     return aspectsCacheRef.current;
   };
 
-  const getRecordsForTutor = (tutorId) => ({
-    p1: records.find((r) => r.tutor_id === tutorId && Number(r.period) === 1),
-    p2: records.find((r) => r.tutor_id === tutorId && Number(r.period) === 2),
+  const getRecordsForTutor = (tutor) => ({
+    p1: records.find((r) => sameTutor(r, tutor) && Number(r.period) === 1),
+    p2: records.find((r) => sameTutor(r, tutor) && Number(r.period) === 2),
   });
 
-  const getMonthlyForTutor = (tutorId) => monthlyEvals.find((e) => e.tutor_id === tutorId);
+  const getMonthlyForTutor = (tutor) => monthlyEvals.find((e) => sameTutor(e, tutor));
 
   const generateMonthly = async (tutor) => {
-    const { p1, p2 } = getRecordsForTutor(tutor.id);
+    const { p1, p2 } = getRecordsForTutor(tutor);
     if (!p1 || !p2) return;
     setGenerating((g) => ({ ...g, [tutor.id]: true }));
 
     try {
-      const monthlyScore = Math.floor((p1.evaluation_score + p2.evaluation_score) / 2);
+      const p1Score = Number(p1.evaluation_score) || 0;
+      const p2Score = Number(p2.evaluation_score) || 0;
+      const monthlyScore = Math.floor((p1Score + p2Score) / 2);
       const monthlyGrade = getGrade(monthlyScore);
 
       const aspectList = await getCachedAspects();
       const nameToId = {};
       aspectList.forEach((a) => { nameToId[a.aspect_name] = a.id; });
+
+      const p1ScoresObj = parseJsonObject(p1.aspect_scores);
+      const p2ScoresObj = parseJsonObject(p2.aspect_scores);
       const allKeys = new Set([
-        ...Object.keys(p1.aspect_scores || {}),
-        ...Object.keys(p2.aspect_scores || {}),
+        ...Object.keys(p1ScoresObj),
+        ...Object.keys(p2ScoresObj),
       ]);
+
       const monthlyAspectScores = {};
       allKeys.forEach((key) => {
         const id = nameToId[key] || key;
-        const e1 = (p1.aspect_scores || {})[key];
-        const e2 = (p2.aspect_scores || {})[key];
-        const s1 = e1 && typeof e1 === 'object' ? (e1.point || 0) : (typeof e1 === 'number' ? e1 : 0);
-        const s2 = e2 && typeof e2 === 'object' ? (e2.point || 0) : (typeof e2 === 'number' ? e2 : 0);
+        const e1 = p1ScoresObj[key];
+        const e2 = p2ScoresObj[key];
+        const s1 = e1 && typeof e1 === 'object' ? (Number(e1.point) || 0) : (typeof e1 === 'number' ? e1 : 0);
+        const s2 = e2 && typeof e2 === 'object' ? (Number(e2.point) || 0) : (typeof e2 === 'number' ? e2 : 0);
         monthlyAspectScores[id] = { p1: s1, p2: s2, avg: Math.floor((s1 + s2) / 2) };
       });
 
+      const existing = getMonthlyForTutor(tutor);
+      const nowIso = new Date().toISOString();
+
       const payload = {
-        tutor_id: tutor.id,
+        id: existing?.id || generateRowId(),
+        tutor_id: String(tutor.id),
         tutor_name: tutor.full_name,
         tutor_photo: tutor.photo_url || '',
-        period_month: filterMonth,
-        period_year: filterYear,
-        record_date: new Date().toISOString().split('T')[0],
-        period_1_record_id: p1.id,
-        period_2_record_id: p2.id,
-        period_1_score: p1.evaluation_score,
-        period_2_score: p2.evaluation_score,
-        period_1_grade: p1.final_grade,
-        period_2_grade: p2.final_grade,
+        period_month: Number(filterMonth),
+        period_year: Number(filterYear),
+        record_date: nowIso.split('T')[0],
+        period_1_record_id: p1.id || null,
+        period_2_record_id: p2.id || null,
+        period_1_score: p1Score,
+        period_2_score: p2Score,
+        period_1_grade: p1.final_grade || getGrade(p1Score),
+        period_2_grade: p2.final_grade || getGrade(p2Score),
         monthly_score: monthlyScore,
         monthly_final_grade: monthlyGrade,
         monthly_aspect_scores: monthlyAspectScores,
+        updated_date: nowIso,
       };
 
-      const existing = getMonthlyForTutor(tutor.id);
       if (existing) {
-        const { data: updated, error } = await supabase
-          .from('QCMonthlyEvaluation')
-          .update(payload)
-          .eq('id', existing.id)
-          .select()
-          .single();
+        let query = supabase.from('QCMonthlyEvaluation').update(payload);
+        if (existing.id) {
+          query = query.eq('id', existing.id);
+        } else {
+          query = query
+            .eq('tutor_id', existing.tutor_id)
+            .eq('period_month', Number(filterMonth))
+            .eq('period_year', Number(filterYear));
+        }
+
+        const { data: updated, error } = await query.select().single();
         if (error) throw error;
-        setMonthlyEvals((prev) => prev.map((item) => (item.id === existing.id ? updated : item)));
+        const hydrated = { ...updated, monthly_aspect_scores: parseJsonObject(updated?.monthly_aspect_scores || monthlyAspectScores) };
+        setMonthlyEvals((prev) => prev.map((item) => (sameTutor(item, tutor) ? hydrated : item)));
         toast.success('Monthly evaluation updated', {
           description: `${tutor.full_name}'s monthly evaluation has been regenerated.`,
         });
       } else {
         const { data: created, error } = await supabase
           .from('QCMonthlyEvaluation')
-          .insert([payload])
+          .insert([{ ...payload, created_date: nowIso }])
           .select()
           .single();
         if (error) throw error;
-        setMonthlyEvals((prev) => [created, ...prev]);
+        const hydrated = { ...created, monthly_aspect_scores: parseJsonObject(created?.monthly_aspect_scores || monthlyAspectScores) };
+        setMonthlyEvals((prev) => [hydrated, ...prev]);
         toast.success('Monthly evaluation generated', {
           description: `${tutor.full_name}'s monthly evaluation is ready.`,
         });
@@ -231,10 +279,18 @@ export default function QCMonthlyPage() {
 
   const confirmDeleteMonthly = async () => {
     try {
-      const targetId = deleteTarget.id;
-      const { error } = await supabase.from('QCMonthlyEvaluation').delete().eq('id', targetId);
+      let query = supabase.from('QCMonthlyEvaluation').delete();
+      if (deleteTarget.id) {
+        query = query.eq('id', deleteTarget.id);
+      } else {
+        query = query
+          .eq('tutor_id', deleteTarget.tutor_id)
+          .eq('period_month', Number(deleteTarget.period_month))
+          .eq('period_year', Number(deleteTarget.period_year));
+      }
+      const { error } = await query;
       if (error) throw error;
-      setMonthlyEvals((prev) => prev.filter((item) => item.id !== targetId));
+      setMonthlyEvals((prev) => prev.filter((item) => item !== deleteTarget && item.id !== deleteTarget.id));
       setDeleteTarget(null);
       toast.success('Monthly evaluation deleted');
     } catch (err) {
@@ -246,15 +302,25 @@ export default function QCMonthlyPage() {
     if (!notesDialog) return;
     setSavingNotes(true);
     try {
-      const targetId = notesDialog.monthly.id;
-      const { error } = await supabase
+      const target = notesDialog.monthly;
+      let query = supabase
         .from('QCMonthlyEvaluation')
-        .update({ monthly_notes: notesInput })
-        .eq('id', targetId);
+        .update({ monthly_notes: notesInput, updated_date: new Date().toISOString() });
+
+      if (target.id) {
+        query = query.eq('id', target.id);
+      } else {
+        query = query
+          .eq('tutor_id', target.tutor_id)
+          .eq('period_month', Number(target.period_month))
+          .eq('period_year', Number(target.period_year));
+      }
+
+      const { error } = await query;
       if (error) throw error;
 
       setMonthlyEvals((prev) =>
-        prev.map((item) => (item.id === targetId ? { ...item, monthly_notes: notesInput } : item))
+        prev.map((item) => (item === target || (target.id && item.id === target.id) ? { ...item, monthly_notes: notesInput } : item))
       );
       toast.success('Notes saved', {
         description: `Monthly notes for ${notesDialog.tutor?.full_name} have been saved.`,
@@ -267,13 +333,26 @@ export default function QCMonthlyPage() {
     }
   };
 
+  const resolvePeriodRecords = (monthly) => {
+    const p1 =
+      records.find((r) => r.id && r.id === monthly.period_1_record_id) ||
+      records.find((r) => String(r.tutor_id) === String(monthly.tutor_id) && Number(r.period) === 1);
+    const p2 =
+      records.find((r) => r.id && r.id === monthly.period_2_record_id) ||
+      records.find((r) => String(r.tutor_id) === String(monthly.tutor_id) && Number(r.period) === 2);
+    return {
+      p1: p1 ? { ...p1, aspect_scores: parseJsonObject(p1.aspect_scores) } : undefined,
+      p2: p2 ? { ...p2, aspect_scores: parseJsonObject(p2.aspect_scores) } : undefined,
+    };
+  };
+
   const handleDownloadPDF = async (monthly) => {
     setDownloading(true);
     try {
       const aspects = await getCachedAspects();
-      const p1 = records.find((r) => r.id === monthly.period_1_record_id);
-      const p2 = records.find((r) => r.id === monthly.period_2_record_id);
-      await generateQCMonthlyPDF(monthly, p1, p2, aspects);
+      const { p1, p2 } = resolvePeriodRecords(monthly);
+      const safeMonthly = { ...monthly, monthly_aspect_scores: parseJsonObject(monthly.monthly_aspect_scores) };
+      await generateQCMonthlyPDF(safeMonthly, p1, p2, aspects);
     } catch (err) {
       toast.error('Failed to download PDF', { description: err.message });
     } finally {
@@ -288,9 +367,9 @@ export default function QCMonthlyPage() {
     setPreviewLoading(true);
     try {
       const aspects = await getCachedAspects();
-      const p1 = records.find((r) => r.id === monthly.period_1_record_id);
-      const p2 = records.find((r) => r.id === monthly.period_2_record_id);
-      const url = await previewQCMonthlyPDF(monthly, p1, p2, aspects);
+      const { p1, p2 } = resolvePeriodRecords(monthly);
+      const safeMonthly = { ...monthly, monthly_aspect_scores: parseJsonObject(monthly.monthly_aspect_scores) };
+      const url = await previewQCMonthlyPDF(safeMonthly, p1, p2, aspects);
       setPreviewUrl(url);
     } catch (err) {
       toast.error('Failed to preview PDF', { description: err.message });
@@ -318,20 +397,20 @@ export default function QCMonthlyPage() {
 
   const monthlyPdfGenerator = async () => {
     const aspects = await getCachedAspects();
-    const p1 = records.find((r) => r.id === tgTarget.monthly.period_1_record_id);
-    const p2 = records.find((r) => r.id === tgTarget.monthly.period_2_record_id);
-    const blob = await generateQCMonthlyPDF(tgTarget.monthly, p1, p2, aspects, { returnBlob: true });
+    const { p1, p2 } = resolvePeriodRecords(tgTarget.monthly);
+    const safeMonthly = { ...tgTarget.monthly, monthly_aspect_scores: parseJsonObject(tgTarget.monthly.monthly_aspect_scores) };
+    const blob = await generateQCMonthlyPDF(safeMonthly, p1, p2, aspects, { returnBlob: true });
     const filename = `QC_Monthly_${tgTarget.monthly.tutor_name}_${MONTHS[tgTarget.monthly.period_month - 1]}_${tgTarget.monthly.period_year}.pdf`;
     return { blob, filename };
   };
 
   const activeTutors = useMemo(() => {
-    const activeTutorIds = new Set(records.map((r) => r.tutor_id));
     return tutors.filter((t) => {
-      if (!activeTutorIds.has(t.id)) return false;
+      const hasRec = records.some((r) => sameTutor(r, t)) || monthlyEvals.some((e) => sameTutor(e, t));
+      if (!hasRec) return false;
       if (searchTutor && !t.full_name?.toLowerCase().includes(searchTutor.toLowerCase())) return false;
       if (filterGrade !== 'all') {
-        const monthly = monthlyEvals.find((e) => e.tutor_id === t.id);
+        const monthly = monthlyEvals.find((e) => sameTutor(e, t));
         if (!monthly || monthly.monthly_final_grade !== filterGrade) return false;
       }
       return true;
@@ -426,8 +505,8 @@ export default function QCMonthlyPage() {
         <>
           <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
             {paginatedTutors.map(tutor => {
-              const { p1, p2 } = getRecordsForTutor(tutor.id);
-              const monthly = getMonthlyForTutor(tutor.id);
+              const { p1, p2 } = getRecordsForTutor(tutor);
+              const monthly = getMonthlyForTutor(tutor);
               const canGenerate = !!(p1 && p2);
               const gradeClass = GRADE_COLORS[monthly?.monthly_final_grade] || '';
 
@@ -555,7 +634,6 @@ export default function QCMonthlyPage() {
             })}
           </div>
 
-          {/* PURPLE STYLED PAGINATION UI */}
           {totalPages > 1 && (
             <div className="flex items-center justify-center gap-1.5 py-6">
               <Button

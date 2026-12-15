@@ -26,6 +26,25 @@ export function getGrade(score) {
   return 'Critical';
 }
 
+function parseJsonObject(val) {
+  if (!val) return {};
+  if (typeof val === 'object' && !Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+const generateRowId = () =>
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `qc_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
 const TODAY = new Date().toISOString().split('T')[0];
 
 const EMPTY_FORM = {
@@ -35,7 +54,7 @@ const EMPTY_FORM = {
   aspect_scores: {}, notes: ''
 };
 
-export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, onSaved }) {
+export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tutors = [], onSaved }) {
   const { toast } = useToast();
   const [aspects, setAspects] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -56,7 +75,17 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
   useEffect(() => {
     if (open) {
       if (editing) {
-        setForm({ ...EMPTY_FORM, ...editing, aspect_scores: editing.aspect_scores || {} });
+        setForm({
+          ...EMPTY_FORM,
+          ...editing,
+          admin_qc_id: editing.admin_qc_id ? String(editing.admin_qc_id) : '',
+          tutor_id: editing.tutor_id ? String(editing.tutor_id) : '',
+          period: Number(editing.period) || 1,
+          period_month: Number(editing.period_month) || new Date().getMonth() + 1,
+          period_year: Number(editing.period_year) || new Date().getFullYear(),
+          record_date: editing.record_date ? String(editing.record_date).slice(0, 10) : TODAY,
+          aspect_scores: parseJsonObject(editing.aspect_scores),
+        });
       } else {
         setForm(EMPTY_FORM);
       }
@@ -64,10 +93,12 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
   }, [editing, open]);
 
   const getScoreOf = (asp) => {
-    const e = form.aspect_scores[asp.aspect_name];
-    if (e && typeof e === 'object') return e.point || 0;
+    const scoresObj = parseJsonObject(form.aspect_scores);
+    const e = scoresObj[asp.aspect_name];
+    if (e && typeof e === 'object') return Number(e.point) || 0;
     if (typeof e === 'number') return e;
-    const byId = form.aspect_scores[asp.id];
+    const byId = scoresObj[asp.id];
+    if (byId && typeof byId === 'object') return Number(byId.point) || 0;
     return typeof byId === 'number' ? byId : 0;
   };
 
@@ -94,13 +125,37 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
   };
 
   const handleTutorChange = (id) => {
-    const t = tutors.find(u => u.id === id);
-    if (t) setForm(f => ({ ...f, tutor_id: id, tutor_name: t.full_name, tutor_photo: t.photo_url || '', tutor_telegram: t.telegram_account || '' }));
+    const t = tutors.find(u => String(u.id) === String(id));
+    if (t) {
+      setForm(f => ({
+        ...f,
+        tutor_id: String(t.id),
+        tutor_name: t.full_name,
+        tutor_photo: t.photo_url || '',
+        tutor_telegram: t.telegram_account || '',
+      }));
+    }
   };
 
   const handleAdminChange = (id) => {
-    const a = admins.find(u => u.id === id);
-    if (a) setForm(f => ({ ...f, admin_qc_id: id, admin_qc_name: a.full_name }));
+    const a = admins.find(u => String(u.id) === String(id));
+    if (a) {
+      setForm(f => ({
+        ...f,
+        admin_qc_id: String(a.id),
+        admin_qc_name: a.full_name,
+      }));
+    }
+  };
+
+  const applyEditFilter = (query) => {
+    if (editing?.id) return query.eq('id', editing.id);
+    let q = query;
+    if (editing?.tutor_id) q = q.eq('tutor_id', editing.tutor_id);
+    if (editing?.period) q = q.eq('period', Number(editing.period));
+    if (editing?.period_month) q = q.eq('period_month', Number(editing.period_month));
+    if (editing?.period_year) q = q.eq('period_year', Number(editing.period_year));
+    return q;
   };
 
   const handleSave = async () => {
@@ -109,17 +164,39 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
     const autoNotes = generateAutoNotes();
     setSaving(true);
     const nowIso = new Date().toISOString();
-    const data = { ...form, evaluation_score: score, final_grade: grade, auto_generated_notes: autoNotes, updated_date: nowIso };
+
+    const payload = {
+      id: editing?.id || generateRowId(),
+      admin_qc_id: form.admin_qc_id,
+      admin_qc_name: form.admin_qc_name,
+      tutor_id: form.tutor_id,
+      tutor_name: form.tutor_name,
+      tutor_photo: form.tutor_photo || '',
+      tutor_telegram: form.tutor_telegram || '',
+      period: Number(form.period),
+      period_month: Number(form.period_month),
+      period_year: Number(form.period_year),
+      record_date: form.record_date || TODAY,
+      aspect_scores: parseJsonObject(form.aspect_scores),
+      notes: form.notes || '',
+      evaluation_score: score,
+      final_grade: grade,
+      auto_generated_notes: autoNotes,
+      updated_date: nowIso,
+    };
 
     try {
       if (editing) {
-        const { error } = await supabase.from('QCRecord').update(data).eq('id', editing.id);
+        if (!editing.id && !editing.tutor_id) {
+          throw new Error('Cannot safely identify QC record to update (missing ID).');
+        }
+        const { error } = await applyEditFilter(supabase.from('QCRecord').update(payload));
         if (error) throw error;
-        toast({ title: 'QC record updated', description: `Evaluation for ${data.tutor_name} has been updated.` });
+        toast({ title: 'QC record updated', description: `Evaluation for ${payload.tutor_name} has been updated.` });
       } else {
-        const { error } = await supabase.from('QCRecord').insert([{ ...data, created_date: nowIso }]);
+        const { error } = await supabase.from('QCRecord').insert([{ ...payload, created_date: nowIso }]);
         if (error) throw error;
-        toast({ title: 'QC record created', description: `Evaluation for ${data.tutor_name} has been saved.` });
+        toast({ title: 'QC record created', description: `Evaluation for ${payload.tutor_name} has been saved.` });
       }
       onOpenChange(false);
       onSaved();
@@ -133,7 +210,8 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
   const score = calcScore();
   const grade = getGrade(score);
   const gradeStyle = GRADE_INFO[grade] || GRADE_INFO['Fair'];
-  const filledCount = Object.values(form.aspect_scores).filter(e => (e && typeof e === 'object' ? e.point : e) > 0).length;
+  const parsedScores = parseJsonObject(form.aspect_scores);
+  const filledCount = Object.values(parsedScores).filter(e => (e && typeof e === 'object' ? Number(e.point) : Number(e)) > 0).length;
   const years = Array.from({ length: 10 }, (_, i) => new Date().getFullYear() - 2 + i);
 
   const SCORE_LABEL_COLORS = ['', 'text-red-400', 'text-orange-400', 'text-yellow-400', 'text-blue-400', 'text-green-400'];
@@ -157,19 +235,19 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
             </div>
             <div className="space-y-1.5">
               <Label>Admin QC</Label>
-              <Select value={form.admin_qc_id} onValueChange={handleAdminChange}>
+              <Select value={form.admin_qc_id ? String(form.admin_qc_id) : ''} onValueChange={handleAdminChange}>
                 <SelectTrigger className="bg-muted border-border"><SelectValue placeholder="Select Admin QC" /></SelectTrigger>
                 <SelectContent className="bg-card border-border">
-                  {admins.map(a => <SelectItem key={a.id} value={a.id}>{a.full_name}</SelectItem>)}
+                  {admins.map(a => <SelectItem key={String(a.id)} value={String(a.id)}>{a.full_name}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-1.5">
               <Label>Tutor</Label>
-              <Select value={form.tutor_id} onValueChange={handleTutorChange}>
+              <Select value={form.tutor_id ? String(form.tutor_id) : ''} onValueChange={handleTutorChange}>
                 <SelectTrigger className="bg-muted border-border"><SelectValue placeholder="Select Tutor" /></SelectTrigger>
                 <SelectContent className="bg-card border-border">
-                  {tutors.map(t => <SelectItem key={t.id} value={t.id}>{t.full_name}</SelectItem>)}
+                  {tutors.map(t => <SelectItem key={String(t.id)} value={String(t.id)}>{t.full_name}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
@@ -230,7 +308,7 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
               <Label className="text-sm font-semibold">Evaluation Aspects</Label>
               {aspects.map((asp, i) => {
                 const selectedScore = getScoreOf(asp);
-                const desc = selectedScore ? (form.aspect_scores[asp.aspect_name]?.description || asp[`score_${selectedScore}_description`]) : null;
+                const desc = selectedScore ? (parsedScores[asp.aspect_name]?.description || asp[`score_${selectedScore}_description`]) : null;
                 return (
                   <div key={asp.id} className="bg-muted/40 rounded-xl p-3 space-y-2">
                     <div className="flex items-center gap-2">
@@ -239,7 +317,13 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins, tutors, 
                       <span className="text-xs text-primary font-semibold shrink-0">({asp.weight_percentage}%)</span>
                       <Select
                         value={selectedScore ? String(selectedScore) : ''}
-                        onValueChange={v => setForm(f => ({ ...f, aspect_scores: { ...f.aspect_scores, [asp.aspect_name]: { point: Number(v), description: asp[`score_${v}_description`] || '' } } }))}
+                        onValueChange={v => setForm(f => ({
+                          ...f,
+                          aspect_scores: {
+                            ...parseJsonObject(f.aspect_scores),
+                            [asp.aspect_name]: { point: Number(v), description: asp[`score_${v}_description`] || '' },
+                          },
+                        }))}
                       >
                         <SelectTrigger className="w-28 bg-card border-border text-sm h-8 shrink-0">
                           <SelectValue placeholder="Score" />

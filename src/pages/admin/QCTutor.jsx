@@ -15,8 +15,19 @@ import DeleteConfirmDialog from '@/components/ui/DeleteConfirmDialog';
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const GRADES = ['Excellent', 'Good', 'Fair', 'Needs Improvement', 'Critical'];
 
-const QC_RECORD_COLUMNS =
-  'id, tutor_id, tutor_name, tutor_photo, tutor_telegram, admin_qc_id, admin_qc_name, period, period_month, period_year, record_date, evaluation_score, final_grade, aspect_scores, notes, auto_generated_notes, class_link, is_sample, created_date';
+function parseJsonObject(val) {
+  if (!val) return {};
+  if (typeof val === 'object' && !Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
 
 export default function QCTutor() {
   const { hasPermission, currentUser } = useAppAuth();
@@ -42,7 +53,6 @@ export default function QCTutor() {
   const aspectsCacheRef = useRef(null);
   const ITEMS_PER_PAGE = 10;
 
-  // Load user lists once
   const loadUsers = useCallback(async () => {
     try {
       const { data, error } = await supabase
@@ -58,37 +68,38 @@ export default function QCTutor() {
     }
   }, []);
 
-  // Load QC records filtered at database level
   const loadRecords = useCallback(async () => {
     setLoading(true);
     try {
-      const runQuery = async (columns) => {
-        let query = supabase
-          .from('QCRecord')
-          .select(columns)
-          .or('is_sample.is.null,is_sample.eq.false')
-          .order('created_date', { ascending: false });
+      let query = supabase
+        .from('QCRecord')
+        .select('*')
+        .order('created_date', { ascending: false });
 
-        if (filterPeriod !== 'all') query = query.eq('period', Number(filterPeriod));
-        if (filterMonth !== 'all') query = query.eq('period_month', Number(filterMonth));
-        if (filterYear !== 'all') query = query.eq('period_year', Number(filterYear));
-        if (filterGrade !== 'all') query = query.eq('final_grade', filterGrade);
-        if (filterMyOnly && currentUser?.id) query = query.eq('tutor_id', currentUser.id);
+      if (filterPeriod !== 'all') query = query.eq('period', Number(filterPeriod));
+      if (filterMonth !== 'all') query = query.eq('period_month', Number(filterMonth));
+      if (filterYear !== 'all') query = query.eq('period_year', Number(filterYear));
+      if (filterGrade !== 'all') query = query.eq('final_grade', filterGrade);
+      if (filterMyOnly && currentUser?.id) query = query.eq('tutor_id', currentUser.id);
 
-        if (filterMonth === 'all' && filterYear === 'all') {
-          query = query.limit(250);
-        }
+      if (filterMonth === 'all' && filterYear === 'all') {
+        query = query.limit(250);
+      }
 
-        const { data, error } = await query;
-        if (error) throw error;
-        return data || [];
-      };
+      const { data, error } = await query;
+      if (error) throw error;
 
-      const recs = await runQuery(QC_RECORD_COLUMNS).catch(() => runQuery('*'));
-      const sortedRecs = [...recs].sort(
-        (a, b) => new Date(b.created_date || b.record_date || 0) - new Date(a.created_date || a.record_date || 0)
-      );
-      setRecords(sortedRecs);
+      const normalized = (data || [])
+        .filter((r) => !r.is_sample)
+        .map((r) => ({
+          ...r,
+          aspect_scores: parseJsonObject(r.aspect_scores),
+        }))
+        .sort(
+          (a, b) => new Date(b.created_date || b.record_date || 0) - new Date(a.created_date || a.record_date || 0)
+        );
+
+      setRecords(normalized);
     } catch (err) {
       toast.error('Failed to load QC records', { description: err.message });
     } finally {
@@ -120,6 +131,10 @@ export default function QCTutor() {
       toast.error('Delete not allowed', { description: 'You do not have permission to delete QC records.' });
       return;
     }
+    if (!id) {
+      toast.error('Cannot delete record without ID');
+      return;
+    }
     setDeleteTarget(id);
   };
 
@@ -139,7 +154,7 @@ export default function QCTutor() {
   const handleDownloadPDF = async (record) => {
     try {
       const aspects = await getCachedAspects();
-      await generateQCEvaluationPDF(record, aspects);
+      await generateQCEvaluationPDF({ ...record, aspect_scores: parseJsonObject(record.aspect_scores) }, aspects);
     } catch (err) {
       toast.error('Failed to generate PDF', { description: err.message });
     }
@@ -151,7 +166,7 @@ export default function QCTutor() {
       toast.error('No Telegram Bot Token', { description: 'Please set your Telegram Bot Token in My Profile before sending.' });
       return;
     }
-    setTgTarget(record);
+    setTgTarget({ ...record, aspect_scores: parseJsonObject(record.aspect_scores) });
   };
 
   const years = useMemo(() => {
@@ -173,7 +188,7 @@ export default function QCTutor() {
         const matchMonth = filterMonth === 'all' || String(r.period_month) === filterMonth;
         const matchYear = filterYear === 'all' || String(r.period_year) === filterYear;
         const matchGrade = filterGrade === 'all' || r.final_grade === filterGrade;
-        const matchMyOnly = !filterMyOnly || r.tutor_id === currentUser?.id;
+        const matchMyOnly = !filterMyOnly || String(r.tutor_id) === String(currentUser?.id);
         return matchSearch && matchPeriod && matchMonth && matchYear && matchGrade && matchMyOnly;
       })
       .sort((a, b) => new Date(b.created_date || b.record_date || 0) - new Date(a.created_date || a.record_date || 0));
@@ -290,11 +305,11 @@ export default function QCTutor() {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-          {paginatedFiltered.map(r => (
+          {paginatedFiltered.map((r, idx) => (
             <QCRecordCard
-              key={r.id || r.created_date}
+              key={r.id || `${r.tutor_name}-${r.created_date}-${idx}`}
               record={r}
-              onEdit={(r) => { setEditing(r); setOpen(true); }}
+              onEdit={(rec) => { setEditing(rec); setOpen(true); }}
               onDelete={handleDelete}
               onDownloadPDF={handleDownloadPDF}
               onSendTelegram={handleSendTelegram}
@@ -310,7 +325,6 @@ export default function QCTutor() {
         </div>
       )}
 
-      {/* PURPLE STYLED PAGINATION UI */}
       {totalPages > 1 && (
         <div className="flex items-center justify-center gap-1.5 py-6">
           <Button

@@ -8,6 +8,11 @@ import { Textarea } from '@/components/ui/textarea';
 import { Send, Link as LinkIcon, Calendar, CheckCircle2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
+const generateRowId = () =>
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `qcs_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
 export default function QCSubmissionPanel() {
   const { currentUser } = useAppAuth();
   const [loading, setLoading] = useState(false);
@@ -38,20 +43,21 @@ export default function QCSubmissionPanel() {
 
     setLoading(true);
     try {
-      // Mengirim data ke tabel public.QCSubmission sesuai skema DDL
+      const nowIso = new Date().toISOString();
       const payload = {
-        tutor_id: currentUser?.id || null,
+        id: generateRowId(),
+        tutor_id: currentUser?.id ? String(currentUser.id) : null,
         tutor_name: currentUser?.full_name || currentUser?.name || 'Tutor',
         submission_date: formData.submission_date,
-        submitted_at: new Date().toISOString(),
+        submitted_at: nowIso,
         period: formData.period,
         period_month: formData.period_month,
         period_year: formData.period_year,
         recording_url: formData.recording_url.trim(),
         notes: formData.notes.trim() || null,
         status: 'submitted',
-        created_date: new Date().toISOString(),
-        updated_date: new Date().toISOString(),
+        created_date: nowIso,
+        updated_date: nowIso,
       };
 
       const { error } = await supabase.from('QCSubmission').insert([payload]);
@@ -84,7 +90,13 @@ export default function QCSubmissionPanel() {
         </div>
         <div className="text-xs text-muted-foreground flex items-center gap-1.5 bg-secondary/60 px-3 py-1 rounded-full">
           <Calendar className="w-3.5 h-3.5 text-primary" />
-          <span>Assigned period: <strong>Period {formData.period} ({formData.period === 1 ? '1–15' : '16–31'}) · {formData.period_month}/{formData.period_year}</strong></span>
+          <span>
+            Assigned period:{' '}
+            <strong>
+              Period {formData.period} ({formData.period === 1 ? '1–15' : '16–31'}) ·{' '}
+              {formData.period_month}/{formData.period_year}
+            </strong>
+          </span>
         </div>
       </div>
 
@@ -96,7 +108,12 @@ export default function QCSubmissionPanel() {
               Your QC submission for this period has been recorded!
             </div>
           </div>
-          <Button size="sm" variant="ghost" onClick={() => setSubmitted(false)} className="text-xs text-emerald-400 hover:text-emerald-300">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setSubmitted(false)}
+            className="text-xs text-emerald-400 hover:text-emerald-300"
+          >
             Submit another
           </Button>
         </div>
