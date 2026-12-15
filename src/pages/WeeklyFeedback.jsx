@@ -39,6 +39,30 @@ const ASSIGNMENT_COLUMNS =
 
 const classKeyOf = (item) => item.class_name || item.class_code || item.student_name || '';
 
+const getRowKey = (item, idx = 0) =>
+  item?.id || `${item?.class_name || ''}_${item?.tutor_name || ''}_${item?.week_start_date || ''}_${idx}`;
+
+const isSameAssignment = (a, b) => {
+  if (!a || !b) return false;
+  if (a.id && b.id) return String(a.id) === String(b.id);
+  return (
+    (a.class_name || '') === (b.class_name || '') &&
+    (a.tutor_name || '') === (b.tutor_name || '') &&
+    (a.week_start_date || '') === (b.week_start_date || '') &&
+    (a.notes || '') === (b.notes || '')
+  );
+};
+
+const applyRowFilter = (query, item) => {
+  if (item?.id) return query.eq('id', item.id);
+  let q = query;
+  if (item?.class_name) q = q.eq('class_name', item.class_name);
+  if (item?.tutor_name) q = q.eq('tutor_name', item.tutor_name);
+  if (item?.week_start_date) q = q.eq('week_start_date', item.week_start_date);
+  if (item?.notes) q = q.eq('notes', item.notes);
+  return q;
+};
+
 const isPastWeekDeadline = (item, nowMs = Date.now()) => {
   const endStr = item?.week_end_date ? String(item.week_end_date).slice(0, 10) : null;
   if (!endStr) return false;
@@ -274,29 +298,25 @@ export default function WeeklyFeedback() {
     setFormOpen(true);
   };
 
-  const markComplete = async (item) => {
-    setBusyId(item.id);
+  const markComplete = async (item, rowKey) => {
+    setBusyId(rowKey);
     try {
       const nowIso = new Date().toISOString();
       const nextStatus = isPastWeekDeadline(item) ? 'done_overdue' : 'completed';
 
-      const { data, error } = await supabase
-        .from('WeeklyFeedbackAssignment')
-        .update({
+      const { error } = await applyRowFilter(
+        supabase.from('WeeklyFeedbackAssignment').update({
           status: nextStatus,
           is_done: true,
           completed_by_name: currentUser?.full_name || currentUser?.email || 'Tutor',
           completed_at: nowIso,
           completed_date: nowIso,
           updated_date: nowIso,
-        })
-        .eq('id', item.id)
-        .select('id');
+        }),
+        item
+      );
 
       if (error) throw error;
-      if (!data || data.length === 0) {
-        throw new Error('Update blocked by database permission (RLS).');
-      }
 
       toast.success(nextStatus === 'done_overdue' ? 'Marked as Done Overdue' : 'Marked as completed');
       loadAssignments();
@@ -307,14 +327,13 @@ export default function WeeklyFeedback() {
     }
   };
 
-  const resetToPending = async (item) => {
-    setBusyId(item.id);
+  const resetToPending = async (item, rowKey) => {
+    setBusyId(rowKey);
     try {
       const nowIso = new Date().toISOString();
 
-      const { data, error } = await supabase
-        .from('WeeklyFeedbackAssignment')
-        .update({
+      const { error } = await applyRowFilter(
+        supabase.from('WeeklyFeedbackAssignment').update({
           status: 'pending',
           is_done: false,
           completed_count: 0,
@@ -322,18 +341,15 @@ export default function WeeklyFeedback() {
           completed_at: null,
           completed_date: null,
           updated_date: nowIso,
-        })
-        .eq('id', item.id)
-        .select('id');
+        }),
+        item
+      );
 
       if (error) throw error;
-      if (!data || data.length === 0) {
-        throw new Error('Update blocked by database permission (RLS).');
-      }
 
       setItems((prev) =>
         prev.map((row) =>
-          row.id === item.id
+          isSameAssignment(row, item)
             ? {
                 ...row,
                 status: 'pending',
@@ -357,22 +373,14 @@ export default function WeeklyFeedback() {
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     try {
-      const { data, error } = await supabase
-        .from('WeeklyFeedbackAssignment')
-        .delete()
-        .eq('id', deleteTarget)
-        .select('id');
+      const { error } = await applyRowFilter(
+        supabase.from('WeeklyFeedbackAssignment').delete(),
+        deleteTarget
+      );
 
       if (error) throw error;
 
-      if (!data || data.length === 0) {
-        toast.error('Delete blocked by database permission (RLS)', {
-          description: 'Please run the CREATE POLICY DELETE query in Supabase SQL Editor.',
-        });
-        return;
-      }
-
-      setItems((prev) => prev.filter((item) => item.id !== deleteTarget));
+      setItems((prev) => prev.filter((item) => !isSameAssignment(item, deleteTarget)));
       toast.success('Assignment deleted');
       setDeleteTarget(null);
     } catch (err) {
@@ -676,13 +684,14 @@ export default function WeeklyFeedback() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {paginated.map((item) => {
+                    {paginated.map((item, idx) => {
+                      const rowKey = getRowKey(item, idx);
                       const st = assignmentStatus(item);
                       const meta = FEEDBACK_STATUS_META[st] || { label: st, className: 'bg-muted text-muted-foreground' };
                       const isFinished = st === 'completed' || st === 'done_overdue';
                       const canResetPending = canManage && (isFinished || st === 'rescheduled');
                       return (
-                        <tr key={item.id} className="hover:bg-secondary/30 transition-colors">
+                        <tr key={rowKey} className="hover:bg-secondary/30 transition-colors">
                           <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
                             {fmtDate(item.week_start_date)}<div className="text-[10px]">to {fmtDate(item.week_end_date)}</div>
                           </td>
@@ -706,24 +715,24 @@ export default function WeeklyFeedback() {
                                 <Button
                                   size="icon"
                                   variant="ghost"
-                                  onClick={() => markComplete(item)}
-                                  disabled={busyId === item.id}
+                                  onClick={() => markComplete(item, rowKey)}
+                                  disabled={busyId === rowKey}
                                   className="w-8 h-8 text-chart-3 hover:bg-chart-3/10"
                                   title="Mark completed"
                                 >
-                                  {busyId === item.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                                  {busyId === rowKey ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                                 </Button>
                               )}
                               {canResetPending && (
                                 <Button
                                   size="icon"
                                   variant="ghost"
-                                  onClick={() => resetToPending(item)}
-                                  disabled={busyId === item.id}
+                                  onClick={() => resetToPending(item, rowKey)}
+                                  disabled={busyId === rowKey}
                                   className="w-8 h-8 text-amber-600 hover:bg-amber-500/10"
                                   title="Reset status to Pending"
                                 >
-                                  {busyId === item.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+                                  {busyId === rowKey ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
                                 </Button>
                               )}
                               {canManage && (
@@ -740,7 +749,7 @@ export default function WeeklyFeedback() {
                                   <Button
                                     size="icon"
                                     variant="ghost"
-                                    onClick={() => setDeleteTarget(item.id)}
+                                    onClick={() => setDeleteTarget(item)}
                                     className="w-8 h-8 text-destructive hover:bg-destructive/10"
                                     title="Delete"
                                   >
