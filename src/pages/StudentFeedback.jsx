@@ -251,6 +251,12 @@ export default function StudentFeedback() {
   };
 
   const openEdit = (r) => {
+    if (!r?.id || String(r.id).trim() === '') {
+      toast.error('Cannot edit legacy record without ID', {
+        description: 'This record is missing a unique ID in the database.',
+      });
+      return;
+    }
     if (isTutorOnly && r.tutor_id !== currentUser?.id) {
       toast.error('Edit not allowed', { description: 'You can only edit your own feedback records.' });
       return;
@@ -280,7 +286,7 @@ export default function StudentFeedback() {
     setDeleting(true);
     try {
       let query = supabase.from('FeedbackRecord').delete();
-      if (deleteTarget.id) {
+      if (deleteTarget.id && String(deleteTarget.id).trim() !== '') {
         query = query.eq('id', deleteTarget.id);
       } else {
         query = query.is('id', null);

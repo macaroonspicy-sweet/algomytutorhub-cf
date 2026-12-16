@@ -1,5 +1,6 @@
 // api/db.js
 // Vercel Serverless Function handler untuk /api/db -> Cloudflare D1 REST API
+import crypto from 'node:crypto';
 
 const SAFE_IDENT_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -341,8 +342,17 @@ export default async function handler(req, res) {
     }
 
     if (action === 'insert' || action === 'upsert') {
-      const rows = Array.isArray(body.payload) ? body.payload : [body.payload];
-      if (rows.length === 0) return res.status(200).json({ data: [] });
+      const rawRows = Array.isArray(body.payload) ? body.payload : [body.payload];
+      if (rawRows.length === 0) return res.status(200).json({ data: [] });
+
+      // Pastikan setiap row baru punya ID unik agar tidak pernah menyimpan id = NULL di D1
+      const rows = rawRows.map((r) => {
+        if (!r || typeof r !== 'object') return r;
+        if (r.id === undefined || r.id === null || String(r.id).trim() === '') {
+          return { ...r, id: crypto.randomUUID() };
+        }
+        return r;
+      });
 
       const keySet = new Set();
       rows.forEach((r) => {
@@ -385,9 +395,20 @@ export default async function handler(req, res) {
     }
 
     if (action === 'update') {
-      const payload = body.payload || {};
+      const payload = { ...(body.payload || {}) };
+      delete payload.id; // Jangan pernah menimpa kolom primary key id
       const keys = Object.keys(payload).filter((k) => SAFE_IDENT_REGEX.test(k));
       if (keys.length === 0) return res.status(200).json({ data: [] });
+
+      // Blokir UPDATE jika memfilter id dengan nilai null/undefined/string kosong
+      const hasInvalidIdFilter = (body.filters || []).some(
+        (f) => f.column === 'id' && (f.value === null || f.value === undefined || String(f.value).trim() === '')
+      );
+      if (hasInvalidIdFilter) {
+        return res.status(400).json({
+          error: { message: 'Unsafe UPDATE blocked: target record id is null or empty.' },
+        });
+      }
 
       const { sql: whereSql, params: whereParams } = buildWhereClause(body.filters);
       if (!whereSql) {

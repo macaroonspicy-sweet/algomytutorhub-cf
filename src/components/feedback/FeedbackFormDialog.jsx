@@ -486,7 +486,17 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
 
     try {
       if (editing) {
-        const { error } = await supabase.from('FeedbackRecord').update(saveForm).eq('id', editing.id);
+        if (!editing.id || String(editing.id).trim() === '') {
+          throw new Error('Record ID is missing; cannot update safely without overwriting other records.');
+        }
+        const { id: _ignoreId, created_date: _ignoreCreated, ...updatePayload } = saveForm;
+        const { error } = await supabase
+          .from('FeedbackRecord')
+          .update({
+            ...updatePayload,
+            updated_date: actionAt,
+          })
+          .eq('id', editing.id);
         if (error) throw error;
         savingRef.current = false;
         setSaving(false);
@@ -494,8 +504,9 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
         return;
       }
 
+      const { id: _newIgnoreId, ...insertPayload } = saveForm;
       const { error } = await supabase.from('FeedbackRecord').insert([{
-        ...saveForm,
+        ...insertPayload,
         created_date: actionAt,
         updated_date: actionAt,
       }]);

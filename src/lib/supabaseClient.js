@@ -38,7 +38,6 @@ class D1QueryBuilder {
   select(columns = '*', options = {}) {
     if (this.state.action === 'select') {
       const trimmed = String(columns || '*').trim();
-      // Jika halaman memanggil '*', otomatis pangkas ke kolom penting tabel tersebut
       if (trimmed === '*' && DEFAULT_SAFE_COLUMNS[this.state.table]) {
         this.state.columns = DEFAULT_SAFE_COLUMNS[this.state.table];
       } else {
@@ -176,6 +175,30 @@ class D1QueryBuilder {
 
   async _execute() {
     const isSelect = this.state.action === 'select';
+
+    // Pengaman: cegah UPDATE / DELETE tanpa filter yang valid (mencegah overwrite seluruh tabel)
+    if (this.state.action === 'update' || this.state.action === 'delete') {
+      const hasValidFilter =
+        Array.isArray(this.state.filters) &&
+        this.state.filters.length > 0 &&
+        this.state.filters.every((f) => f.type === 'or' || (f.value !== undefined && f.value !== ''));
+
+      const hasNullIdOnly =
+        this.state.filters.length === 1 &&
+        this.state.filters[0].column === 'id' &&
+        (this.state.filters[0].value === null || this.state.filters[0].value === undefined);
+
+      if (!hasValidFilter || hasNullIdOnly) {
+        return {
+          data: null,
+          count: null,
+          error: {
+            message: `Blocked unsafe ${this.state.action.toUpperCase()} on "${this.state.table}" without valid filter.`,
+          },
+        };
+      }
+    }
+
     // Safety cap otomatis 2500 baris pada SELECT tanpa limit agar tidak menyedot kuota D1
     if (isSelect && this.state.limit === null) {
       this.state.limit = 2500;
