@@ -730,7 +730,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           </Field>
 
           <Field label="Point (0 – 5) *">
-            <StarPointInput value={form.point} onChange={v => set('point', v)} />
+            <StarPointInput key={`point-${sessionDoneCount}`} value={form.point} onChange={v => set('point', v)} />
           </Field>
 
           <Field label="Project (Link) *">
@@ -809,6 +809,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           </Field>
 
           <PerformancePointPicker
+            key={`presence-${sessionDoneCount}`}
             label="Presence *"
             aspect={perfCategories.find(p => p.aspect_title?.toLowerCase().includes('presence'))}
             value={form.presence}
@@ -816,6 +817,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           />
 
           <PerformancePointPicker
+            key={`involvement-${sessionDoneCount}`}
             label="Involvement and Difficulty *"
             aspect={perfCategories.find(p => p.aspect_title?.toLowerCase().includes('involvement'))}
             value={form.involvement_difficulty}
@@ -823,6 +825,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           />
 
           <PerformancePointPicker
+            key={`task-${sessionDoneCount}`}
             label="Task Completion *"
             aspect={perfCategories.find(p => p.aspect_title?.toLowerCase().includes('task'))}
             value={form.task_completion}

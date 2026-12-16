@@ -1,20 +1,30 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Star } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 
 export default function StarPointInput({ value, onChange }) {
-  const [inputVal, setInputVal] = useState(value != null ? String(value) : '');
+  const [inputVal, setInputVal] = useState(value ? String(value) : '');
+
+  useEffect(() => {
+    if (!value) {
+      setInputVal('');
+    } else if (parseFloat(inputVal) !== Number(value)) {
+      setInputVal(String(value));
+    }
+  }, [value]);
 
   const handleInput = (e) => {
     const raw = e.target.value;
     setInputVal(raw);
+    if (raw === '') {
+      onChange(0);
+      return;
+    }
     const parsed = parseFloat(raw);
     if (!isNaN(parsed) && parsed >= 0 && parsed <= 5) {
       onChange(parsed);
     }
   };
-
-  const filledWidth = Math.min(Math.max((value || 0) / 5, 0), 1) * 100;
 
   return (
     <div className="space-y-2">
