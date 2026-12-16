@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -62,6 +62,8 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
   const { currentUser } = useAppAuth();
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const initializedRef = useRef(false);
 
   // Master data
   const [tutors, setTutors] = useState([]);
@@ -75,7 +77,11 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
   const [evaluatedNamesInSession, setEvaluatedNamesInSession] = useState([]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedRef.current = false;
+      savingRef.current = false;
+      return;
+    }
     Promise.all([
       supabase.from('CustomUser').select('id, full_name, role, photo_url, telegram_account, is_active').in('role', ['Tutor', 'Team Leader']),
       supabase.from('CourseCategory').select('id, name, is_active'),
@@ -89,7 +95,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     });
   }, [open]);
 
-  // Tarik riwayat kelas HANYA untuk class_code yang sedang aktif (hemat egress)
+  // Tarik riwayat kelas HANYA untuk class_code yang sedang aktif
   useEffect(() => {
     const code = (form.class_code || processTask?.class_code || processTask?.class_name || '').trim();
     if (!open || !code) {
@@ -106,11 +112,13 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
         setClassHistoryRecords(list);
 
         if (processTask?.id) {
-          const doneForTask = list.filter(
-            (r) => r.task_id && String(r.task_id) === String(processTask.id)
-          ).length;
+          const uniqueDoneStudents = new Set(
+            list
+              .filter((r) => r.task_id && String(r.task_id) === String(processTask.id) && r.student_name)
+              .map((r) => r.student_name.trim().toLowerCase())
+          );
           const dbCompleted = Number(processTask.completed_count) || 0;
-          setSessionDoneCount((prev) => Math.max(prev, dbCompleted, doneForTask));
+          setSessionDoneCount((prev) => Math.max(prev, dbCompleted, uniqueDoneStudents.size));
         }
       })
       .catch(() => setClassHistoryRecords([]));
@@ -177,8 +185,10 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     return 1;
   };
 
+  // Inisialisasi form 1x saat modal dibuka
   useEffect(() => {
-    if (!open) return;
+    if (!open || initializedRef.current) return;
+    initializedRef.current = true;
 
     if (editing) {
       const norm = { ...EMPTY_FORM, ...editing };
@@ -193,36 +203,18 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
       const matchedCourse = resolveMatchedCourse(processTask.course_name, resolvedClassCode);
       const resolvedMonth = resolveMonthNumber(processTask, resolvedClassCode);
 
-      let autoTopic = '';
-      let autoKeyResult = '';
-      let autoNewSkills = '';
-
-      if (matchedCourse && resolvedMonth) {
-        const mod = modules.find(
-          m => m.course_name?.toLowerCase().trim() === matchedCourse.toLowerCase().trim() && Number(m.month) === Number(resolvedMonth)
-        );
-        if (mod) {
-          autoTopic = mod.module_topic || '';
-          autoKeyResult = mod.key_result || '';
-          autoNewSkills = mod.new_skills || '';
-        }
-      }
-
-      setForm(prev => ({
+      setForm({
         ...EMPTY_FORM,
-        student_name: prev.student_name && evaluatedNamesInSession.length > 0 ? prev.student_name : '',
+        student_name: '',
         class_code: resolvedClassCode,
         course_category_id: matchedCourse,
         course_name: matchedCourse,
         month: resolvedMonth || '',
-        module_topic: autoTopic,
-        key_result: autoKeyResult,
-        new_skills: autoNewSkills,
         tutor_id: currentUser?.id || processTask.tutor_id || '',
         tutor_name: currentUser?.full_name || processTask.tutor_name || '',
         tutor_photo: currentUser?.photo_url || '',
         tutor_telegram: currentUser?.telegram_account || '',
-      }));
+      });
       setSessionDoneCount(Number(processTask.completed_count) || 0);
       setEvaluatedNamesInSession([]);
     } else {
@@ -236,7 +228,36 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
       setSessionDoneCount(0);
       setEvaluatedNamesInSession([]);
     }
-  }, [open, editing, processTask, currentUser, courses, modules]);
+  }, [open, editing, processTask, currentUser]);
+
+  // Sinkronkan course & module topic otomatis begitu master data selesai di-load tanpa mereset student_name
+  useEffect(() => {
+    if (!open || editing || !processTask || courses.length === 0) return;
+
+    const resolvedClassCode = String(processTask.class_code || processTask.class_name || '').trim();
+    const matchedCourse = resolveMatchedCourse(processTask.course_name, resolvedClassCode);
+    const resolvedMonth = resolveMonthNumber(processTask, resolvedClassCode);
+
+    setForm((prev) => {
+      const activeCourse = prev.course_category_id || matchedCourse;
+      const activeMonth = prev.month || resolvedMonth || '';
+      const mod = modules.find(
+        (m) =>
+          m.course_name?.toLowerCase().trim() === String(activeCourse).toLowerCase().trim() &&
+          Number(m.month) === Number(activeMonth)
+      );
+
+      return {
+        ...prev,
+        course_category_id: activeCourse,
+        course_name: activeCourse,
+        month: activeMonth,
+        module_topic: prev.module_topic || mod?.module_topic || '',
+        key_result: prev.key_result || mod?.key_result || '',
+        new_skills: prev.new_skills || mod?.new_skills || '',
+      };
+    });
+  }, [open, editing, processTask, courses, modules]);
 
   const set = (key, val) => setForm(f => ({ ...f, [key]: val }));
 
@@ -309,7 +330,8 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
       const key = rawName.toLowerCase();
       const isDoneForThisTask =
         (processTask?.id && String(r.task_id) === String(processTask.id)) ||
-        evaluatedNamesInSession.includes(key);
+        evaluatedNamesInSession.includes(key) ||
+        (Number(form.month) > 0 && Number(r.month) === Number(form.month));
 
       if (!uniqueMap.has(key)) {
         uniqueMap.set(key, { name: rawName, done: isDoneForThisTask });
@@ -328,7 +350,26 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
     });
 
     return Array.from(uniqueMap.values());
-  }, [classHistoryRecords, form.class_code, processTask?.id, evaluatedNamesInSession]);
+  }, [classHistoryRecords, form.class_code, form.month, processTask?.id, evaluatedNamesInSession]);
+
+  // Cegah nama murid yang sama disubmit 2x untuk kelas & bulan yang sama
+  const isDuplicateStudentInSession = useMemo(() => {
+    if (editing) return false;
+    const candidate = (form.student_name || '').trim().toLowerCase();
+    if (!candidate) return false;
+    if (evaluatedNamesInSession.includes(candidate)) return true;
+
+    const code = (form.class_code || '').trim().toLowerCase();
+    const targetMonth = Number(form.month);
+    if (!code || !targetMonth) return false;
+
+    return classHistoryRecords.some(
+      (r) =>
+        (r.class_code || '').trim().toLowerCase() === code &&
+        Number(r.month) === targetMonth &&
+        (r.student_name || '').trim().toLowerCase() === candidate
+    );
+  }, [editing, form.student_name, form.class_code, form.month, evaluatedNamesInSession, classHistoryRecords]);
 
   const courseSelected = !!form.course_category_id;
   const projectLinkTrimmed = (form.project_link || '').trim();
@@ -337,6 +378,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
 
   const requiredComplete =
     !!form.student_name?.trim() &&
+    !isDuplicateStudentInSession &&
     !!form.course_category_id &&
     !!form.month &&
     !!form.class_code?.trim() &&
@@ -405,7 +447,10 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
   };
 
   const handleSave = async (keepOpenForNext = false) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
+
     const dateParts = (form.record_date || TODAY).split('-');
     const studentName = form.student_name.trim() || 'Student';
     const actionAt = new Date().toISOString();
@@ -443,6 +488,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
       if (editing) {
         const { error } = await supabase.from('FeedbackRecord').update(saveForm).eq('id', editing.id);
         if (error) throw error;
+        savingRef.current = false;
         setSaving(false);
         onSaved();
         return;
@@ -485,11 +531,11 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           toast.success(`Saved ${studentName}! (${newDoneCount}/${totalTargetStudents} done)`, {
             description: 'Course & module kept. Enter the next student below.',
           });
+          savingRef.current = false;
           setSaving(false);
           return;
         }
       } else if (saveForm.class_code && saveForm.tutor_id) {
-        // Jika tutor klik "+ Add Feedback" langsung, tetap sinkronkan assignment aktif kelas tersebut jika ada
         const { data: activeTasks } = await supabase
           .from('WeeklyFeedbackAssignment')
           .select('*')
@@ -507,17 +553,27 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
         }
       }
 
+      savingRef.current = false;
       setSaving(false);
       onSaved();
     } catch (err) {
       console.error('Error saving feedback:', err);
       toast.error('Failed to save feedback: ' + (err.message || 'An unexpected error occurred'));
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   const handleSubmitClick = (e, keepOpenForNext = false) => {
     e.preventDefault();
+    if (savingRef.current || saving) return;
+
+    if (isDuplicateStudentInSession) {
+      toast.error('Duplicate Student Name', {
+        description: `Feedback for "${form.student_name.trim()}" in ${form.class_code} (Month ${form.month}) has already been submitted. Please enter a different student name.`,
+      });
+      return;
+    }
     if (!projectUrlValid) {
       toast.error('Invalid Project URL', {
         description: 'Project Link must be a valid URL starting with https:// or http:// (cannot be "-" or plain text).',
@@ -585,13 +641,21 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
               value={form.student_name} 
               onChange={e => set('student_name', e.target.value)} 
               placeholder="Enter student name or pick from class roster below..." 
-              className="bg-muted border-border" 
+              className={`bg-muted ${isDuplicateStudentInSession ? 'border-destructive focus-visible:ring-destructive' : 'border-border'}`}
             />
+            {isDuplicateStudentInSession && (
+              <p className="text-xs text-destructive flex items-center gap-1.5 mt-1 font-medium">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  "{form.student_name.trim()}" already has feedback for {form.class_code} (Month {form.month}). Please enter the next student's name.
+                </span>
+              </p>
+            )}
             {smartRoster.length > 0 && (
               <div className="pt-1.5 space-y-1.5">
                 <div className="text-[11px] text-muted-foreground flex items-center gap-1">
                   <Sparkles className="w-3 h-3 text-chart-3" />
-                  <span>Smart Roster ({form.class_code}) — click to select student:</span>
+                  <span>Smart Roster ({form.class_code}) — click an unselected student:</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {smartRoster.map((st) => {
@@ -600,13 +664,15 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
                       <button
                         key={st.name}
                         type="button"
-                        onClick={() => set('student_name', st.name)}
+                        disabled={st.done}
+                        onClick={() => !st.done && set('student_name', st.name)}
+                        title={st.done ? 'Already submitted for this month' : `Select ${st.name}`}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border transition-all ${
-                          isSelected
+                          st.done
+                            ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30 opacity-70 cursor-not-allowed'
+                            : isSelected
                             ? 'bg-primary text-primary-foreground border-primary font-medium'
-                            : st.done
-                            ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30'
-                            : 'bg-secondary/60 text-foreground border-border hover:bg-secondary'
+                            : 'bg-secondary/60 text-foreground border-border hover:bg-secondary cursor-pointer'
                         }`}
                       >
                         {st.done && <CheckCircle2 className="w-3 h-3 text-emerald-500" />}
@@ -790,7 +856,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
           </Field>
 
           <div className="flex flex-col items-end gap-2 pt-2 pb-4">
-            {!requiredComplete && (
+            {!requiredComplete && !isDuplicateStudentInSession && (
               <p className="text-xs text-amber-600 text-right font-medium">
                 ⚠️ Please complete all required fields (*) including Student Name, Course, Month, Class Code, Rating Star, Project Link (valid URL), Presence, Involvement, & Task.
               </p>
@@ -809,7 +875,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
                 <Button
                   type="button"
                   onClick={(e) => handleSubmitClick(e, true)}
-                  disabled={saving}
+                  disabled={saving || isDuplicateStudentInSession}
                   className={`flex-1 sm:flex-initial font-semibold gap-1.5 transition-all ${
                     requiredComplete
                       ? 'bg-chart-3 hover:bg-chart-3/90 text-white'
@@ -824,7 +890,7 @@ export default function FeedbackFormDialog({ open, onOpenChange, editing, proces
               <Button 
                 type="button"
                 onClick={(e) => handleSubmitClick(e, false)} 
-                disabled={saving} 
+                disabled={saving || isDuplicateStudentInSession} 
                 className={`flex-1 sm:flex-initial font-semibold transition-all ${
                   requiredComplete ? 'bg-primary hover:bg-primary/90 text-white' : 'bg-muted-foreground/30 text-muted-foreground cursor-pointer'
                 }`}
