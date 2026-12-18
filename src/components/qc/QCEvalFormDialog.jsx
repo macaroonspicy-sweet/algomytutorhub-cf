@@ -200,19 +200,6 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
           };
         }
       });
-
-      // Fallback cerdas: jika record lama D1 memiliki evaluation_score tapi JSON aspek kosong
-      const hasAnyPoint = aspects.some((asp) => (hydratedScores[asp.aspect_name]?.point || 0) > 0);
-      if (!hasAnyPoint && target.evaluation_score !== null && target.evaluation_score !== undefined && Number(target.evaluation_score) > 0) {
-        const targetScore = Number(target.evaluation_score);
-        const estPoint = Math.min(5, Math.max(1, Math.round((targetScore / 100) * 5)));
-        aspects.forEach((asp) => {
-          hydratedScores[asp.aspect_name] = {
-            point: estPoint,
-            description: asp[`score_${estPoint}_description`] || '',
-          };
-        });
-      }
     }
 
     // Resolve Admin QC berdasarkan ID, Nama, atau created_by_id

@@ -14,6 +14,14 @@ const BOOLEAN_COLUMNS = new Set([
   'is_verified',
 ]);
 
+// Khusus auto-parse JSON hanya untuk tabel QC agar tidak mengganggu tabel lain
+const QC_TABLES = new Set([
+  'QCMonthlyEvaluation',
+  'QCRecord',
+  'QCSubmission',
+  'QCEvaluationAspect',
+]);
+
 function quoteIdent(ident) {
   const clean = String(ident || '').trim();
   if (!SAFE_IDENT_REGEX.test(clean)) {
@@ -29,12 +37,27 @@ function normalizeValueForSql(val) {
   return val;
 }
 
-function hydrateRow(row) {
+function hydrateRow(row, tableName = '') {
   if (!row || typeof row !== 'object') return row;
   const out = { ...row };
+  const isQcTable = QC_TABLES.has(tableName);
+
   for (const key of Object.keys(out)) {
-    if (BOOLEAN_COLUMNS.has(key) && (out[key] === 0 || out[key] === 1)) {
-      out[key] = out[key] === 1;
+    const val = out[key];
+    if (BOOLEAN_COLUMNS.has(key) && (val === 0 || val === 1)) {
+      out[key] = val === 1;
+    } else if (isQcTable && typeof val === 'string') {
+      const trimmed = val.trim();
+      if (
+        (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']'))
+      ) {
+        try {
+          out[key] = JSON.parse(trimmed);
+        } catch {
+          // Biarkan tetap string jika bukan JSON valid
+        }
+      }
     }
   }
   return out;
@@ -291,7 +314,8 @@ export default async function handler(req, res) {
 
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
-    const table = quoteIdent(body.table);
+    const rawTableName = String(body.table || '').trim();
+    const table = quoteIdent(rawTableName);
     const action = body.action || 'select';
 
     if (action === 'select') {
@@ -317,7 +341,7 @@ export default async function handler(req, res) {
 
       const querySql = `SELECT ${cols} FROM ${table} ${whereSql} ${orderSql} ${limitSql} ${offsetSql}`.trim();
       const rawRows = await queryCloudflareD1(querySql, params);
-      const rows = rawRows.map(hydrateRow);
+      const rows = rawRows.map((r) => hydrateRow(r, rawTableName));
 
       let totalCount = null;
       if (body.countExact) {
@@ -388,7 +412,7 @@ export default async function handler(req, res) {
 
         const sql = `INSERT INTO ${table} (${quotedCols}) VALUES ${valueGroups} ${conflictSql} RETURNING ${returnCols}`;
         const inserted = await queryCloudflareD1(sql, flatParams);
-        returnedAll.push(...inserted.map(hydrateRow));
+        returnedAll.push(...inserted.map((r) => hydrateRow(r, rawTableName)));
       }
 
       return res.status(200).json({ data: returnedAll });
@@ -423,7 +447,7 @@ export default async function handler(req, res) {
 
       const sql = `UPDATE ${table} SET ${setSql} ${whereSql} RETURNING ${returnCols}`;
       const updated = await queryCloudflareD1(sql, [...setParams, ...whereParams]);
-      return res.status(200).json({ data: updated.map(hydrateRow) });
+      return res.status(200).json({ data: updated.map((r) => hydrateRow(r, rawTableName)) });
     }
 
     if (action === 'delete') {
