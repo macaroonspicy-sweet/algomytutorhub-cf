@@ -119,7 +119,8 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
         .select('*')
         .eq('id', editing.id)
         .maybeSingle()
-        .then(({ data }) => {
+        .then(({ data, error }) => {
+          console.log('[DEBUG QC EDIT] D1 response:', { id: editing.id, data, error });
           if (!cancelled && data) {
             setFreshRecord({ ...editing, ...data });
           }

@@ -40,7 +40,9 @@ function normalizeValueForSql(val) {
 function hydrateRow(row, tableName = '') {
   if (!row || typeof row !== 'object') return row;
   const out = { ...row };
-  const isQcTable = QC_TABLES.has(tableName);
+  const isQcTable = [...QC_TABLES].some(
+    (t) => t.toLowerCase() === String(tableName || '').toLowerCase()
+  );
 
   for (const key of Object.keys(out)) {
     const val = out[key];
