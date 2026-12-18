@@ -103,7 +103,7 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
       });
   }, [open]);
 
-  // 2. Ambil baris lengkap langsung dari D1 saat mode Edit dibuka
+  // 2. Ambil baris lengkap langsung dari D1 saat mode Edit dibuka (eksplisit tanpa '*' agar tidak terpotong DEFAULT_SAFE_COLUMNS)
   useEffect(() => {
     if (!open || !editing) {
       setFreshRecord(null);
@@ -116,11 +116,10 @@ export function QCEvalFormDialog({ open, onOpenChange, editing, admins = [], tut
     if (editing.id) {
       supabase
         .from('QCRecord')
-        .select('*')
+        .select('id, admin_qc_id, admin_qc_name, tutor_id, tutor_name, tutor_photo, tutor_telegram, period, period_month, period_year, record_date, aspect_scores, evaluation_score, final_grade, auto_generated_notes, notes, is_sample, created_date, updated_date, created_by_id, module_name, course_name')
         .eq('id', editing.id)
         .maybeSingle()
-        .then(({ data, error }) => {
-          console.log('[DEBUG QC EDIT] D1 response:', { id: editing.id, data, error });
+        .then(({ data }) => {
           if (!cancelled && data) {
             setFreshRecord({ ...editing, ...data });
           }
