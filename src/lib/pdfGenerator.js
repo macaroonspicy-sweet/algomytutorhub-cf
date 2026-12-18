@@ -1,9 +1,27 @@
 const db = globalThis.__B44_DB__ || { auth:{ isAuthenticated: async()=>false, me: async()=>null }, entities:new Proxy({}, { get:()=>({ filter:async()=>[], get:async()=>null, create:async()=>({}), update:async()=>({}), delete:async()=>({}) }) }), integrations:{ Core:{ UploadFile:async()=>({ file_url:'' }) } } };
 
 import jsPDF from 'jspdf';
+import { supabase } from '@/lib/supabaseClient';
 
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const LOGO_URL = 'https://lh3.googleusercontent.com/d/1oZOXv5EMDbbZRXl6MuDcUVwkRAz0AvJM';
+
+function parseJsonObjectSafe(val) {
+  if (!val) return {};
+  if (typeof val === 'object' && !Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed || trimmed === 'null' || trimmed === 'undefined' || trimmed === '{}') return {};
+    try {
+      let parsed = JSON.parse(trimmed);
+      while (typeof parsed === 'string') parsed = JSON.parse(parsed);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
 
 async function loadImageAsDataUrl(url) {
   return new Promise((resolve) => {
@@ -67,21 +85,35 @@ const GRADE_RGB = {
 };
 
 // ── NEW: QC Evaluation PDF (per periode) ──────────────────────────────────────
-export async function generateQCEvaluationPDF(record, aspects, { returnBlob = false } = {}) {
+export async function generateQCEvaluationPDF(inputRecord, aspects, { returnBlob = false } = {}) {
+  let record = { ...(inputRecord || {}) };
+
+  // Jika aspect_scores belum ikut terbawa (karena DEFAULT_SAFE_COLUMNS), fetch lengkap dari D1
+  if (record.id && !record.aspect_scores) {
+    const { data } = await supabase
+      .from('QCRecord')
+      .select('id, admin_qc_id, admin_qc_name, tutor_id, tutor_name, tutor_photo, tutor_telegram, period, period_month, period_year, record_date, aspect_scores, evaluation_score, final_grade, auto_generated_notes, notes, is_sample, created_date, updated_date, created_by_id, module_name, course_name')
+      .eq('id', record.id)
+      .maybeSingle();
+    if (data) {
+      record = { ...record, ...data };
+    }
+  }
+
+  const scoresMap = parseJsonObjectSafe(record.aspect_scores);
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = 210, H = 297;
   const logoDataUrl = await loadImageAsDataUrl(LOGO_URL);
 
   const getScore = (asp) => {
-    const e = (record.aspect_scores || {})[asp.aspect_name];
-    if (e && typeof e === 'object') return e.point || 0;
-    if (typeof e === 'number') return e;
-    const byId = (record.aspect_scores || {})[asp.id];
-    return typeof byId === 'number' ? byId : 0;
+    const e = scoresMap[asp.aspect_name] ?? scoresMap[String(asp.id)];
+    if (e && typeof e === 'object') return Number(e.point ?? e.score ?? e.value ?? e.rating ?? 0) || 0;
+    if (typeof e === 'number' || (typeof e === 'string' && e.trim() !== '')) return Number(e) || 0;
+    return 0;
   };
   const getDesc = (asp) => {
-    const e = (record.aspect_scores || {})[asp.aspect_name];
-    if (e && typeof e === 'object') return e.description || '';
+    const e = scoresMap[asp.aspect_name] ?? scoresMap[String(asp.id)];
+    if (e && typeof e === 'object' && e.description) return e.description;
     return asp[`score_${getScore(asp)}_description`] || '';
   };
 
@@ -102,9 +134,6 @@ export async function generateQCEvaluationPDF(record, aspects, { returnBlob = fa
   const gradeRgb = GRADE_RGB[record.final_grade] || [150, 150, 150];
   doc.setFillColor(22, 25, 40);
   doc.roundedRect(140, 52, 55, 26, 4, 4, 'F');
-  doc.setFillColor(...gradeRgb); doc.roundedRect(140, 52, 55, 26, 4, 4, 'F');
-  doc.globalAlpha = 0.2; doc.roundedRect(140, 52, 55, 26, 4, 4, 'F'); doc.globalAlpha = 1;
-  doc.setFillColor(22, 25, 40); doc.roundedRect(140, 52, 55, 26, 4, 4, 'F');
   doc.setDrawColor(...gradeRgb); doc.roundedRect(140, 52, 55, 26, 4, 4, 'S');
   doc.setTextColor(...gradeRgb); doc.setFontSize(16); doc.setFont('helvetica', 'bold');
   doc.text(`${Math.round(record.evaluation_score || 0)} / 100`, 167.5, 65, { align: 'center' });
@@ -149,8 +178,6 @@ export async function generateQCEvaluationPDF(record, aspects, { returnBlob = fa
   // Total
   y += 2;
   const gradeRgb2 = GRADE_RGB[record.final_grade] || [150, 150, 150];
-  doc.setFillColor(...gradeRgb2); doc.roundedRect(15, y, W - 30, 11, 2, 2, 'F');
-  doc.globalAlpha = 0.25; doc.roundedRect(15, y, W - 30, 11, 2, 2, 'F'); doc.globalAlpha = 1;
   doc.setFillColor(20, 20, 40); doc.roundedRect(15, y, W - 30, 11, 2, 2, 'F');
   doc.setDrawColor(...gradeRgb2); doc.roundedRect(15, y, W - 30, 11, 2, 2, 'S');
   doc.setTextColor(...gradeRgb2); doc.setFontSize(9); doc.setFont('helvetica', 'bold');
@@ -165,7 +192,6 @@ export async function generateQCEvaluationPDF(record, aspects, { returnBlob = fa
   if (scoredAspects.length > 0 || record.notes) {
     y += 6;
 
-    // Section header
     if (y > H - 30) {
       drawFooter(doc, W, H, 'Algonova Malaysia — Confidential QC Report', [124, 58, 237]);
       doc.addPage();
@@ -177,7 +203,6 @@ export async function generateQCEvaluationPDF(record, aspects, { returnBlob = fa
     doc.text('EVALUATION NOTES', 20, y + 7);
     y += 17;
 
-    // Each scored aspect description
     scoredAspects.forEach((asp) => {
       const score = getScore(asp);
       const desc = getDesc(asp);
@@ -202,7 +227,6 @@ export async function generateQCEvaluationPDF(record, aspects, { returnBlob = fa
       y += descLines.length * 5 + 4;
     });
 
-    // Additional manual notes at the bottom
     if (record.notes) {
       if (y + 20 > H - 20) {
         drawFooter(doc, W, H, 'Algonova Malaysia — Confidential QC Report', [124, 58, 237]);
@@ -281,6 +305,7 @@ export async function generateQCMonthlyPDF(monthly, p1Record, p2Record, aspects,
   y += 12;
 
   const scoreColors = { 1: [239,68,68], 2: [249,115,22], 3: [234,179,8], 4: [59,130,246], 5: [34,197,94] };
+  const monthlyScoresMap = parseJsonObjectSafe(monthly.monthly_aspect_scores);
 
   (aspects || []).forEach((asp, i) => {
     if (y > 265) {
@@ -291,7 +316,7 @@ export async function generateQCMonthlyPDF(monthly, p1Record, p2Record, aspects,
     }
     const bg = i % 2 === 0 ? [22, 25, 40] : [18, 20, 35];
     doc.setFillColor(...bg); doc.roundedRect(15, y, W - 30, 10, 2, 2, 'F');
-    const aspData = (monthly.monthly_aspect_scores || {})[asp.id] || {};
+    const aspData = monthlyScoresMap[asp.id] || monthlyScoresMap[asp.aspect_name] || {};
     const p1s = aspData.p1 || 0, p2s = aspData.p2 || 0;
     const avg = Math.floor((p1s + p2s) / 2);
     const weighted = ((avg / 5) * (asp.weight_percentage || 0)).toFixed(2);
@@ -326,7 +351,7 @@ export async function generateQCMonthlyPDF(monthly, p1Record, p2Record, aspects,
 
   // Evaluation Notes — per aspect (using avg score to pick description)
   const scoredAspects = (aspects || []).filter(asp => {
-    const aspData = (monthly.monthly_aspect_scores || {})[asp.id] || {};
+    const aspData = monthlyScoresMap[asp.id] || monthlyScoresMap[asp.aspect_name] || {};
     const avg = Math.floor(((aspData.p1 || 0) + (aspData.p2 || 0)) / 2);
     return avg > 0 && asp[`score_${avg}_description`];
   });
@@ -345,7 +370,7 @@ export async function generateQCMonthlyPDF(monthly, p1Record, p2Record, aspects,
     y += 17;
 
     scoredAspects.forEach((asp) => {
-      const aspData = (monthly.monthly_aspect_scores || {})[asp.id] || {};
+      const aspData = monthlyScoresMap[asp.id] || monthlyScoresMap[asp.aspect_name] || {};
       const avg = Math.floor(((aspData.p1 || 0) + (aspData.p2 || 0)) / 2);
       const desc = asp[`score_${avg}_description`];
       if (!desc) return;
@@ -399,6 +424,7 @@ export async function previewQCMonthlyPDF(monthly, p1Record, p2Record, aspects) 
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = 210, H = 297;
   const logoDataUrl = await loadImageAsDataUrl(LOGO_URL);
+  const monthlyScoresMap = parseJsonObjectSafe(monthly.monthly_aspect_scores);
 
   doc.setFillColor(13, 15, 23);
   doc.rect(0, 0, W, H, 'F');
@@ -453,7 +479,7 @@ export async function previewQCMonthlyPDF(monthly, p1Record, p2Record, aspects) 
     }
     const bg = i % 2 === 0 ? [22, 25, 40] : [18, 20, 35];
     doc.setFillColor(...bg); doc.roundedRect(15, y, W - 30, 10, 2, 2, 'F');
-    const aspData = (monthly.monthly_aspect_scores || {})[asp.id] || {};
+    const aspData = monthlyScoresMap[asp.id] || monthlyScoresMap[asp.aspect_name] || {};
     const p1s = aspData.p1 || 0, p2s = aspData.p2 || 0;
     const avg = Math.floor((p1s + p2s) / 2);
     const weighted = ((avg / 5) * (asp.weight_percentage || 0)).toFixed(2);
@@ -486,7 +512,7 @@ export async function previewQCMonthlyPDF(monthly, p1Record, p2Record, aspects) 
   y += 17;
 
   const scoredAspects = (aspects || []).filter(asp => {
-    const aspData = (monthly.monthly_aspect_scores || {})[asp.id] || {};
+    const aspData = monthlyScoresMap[asp.id] || monthlyScoresMap[asp.aspect_name] || {};
     const avg = Math.floor(((aspData.p1 || 0) + (aspData.p2 || 0)) / 2);
     return avg > 0 && asp[`score_${avg}_description`];
   });
@@ -505,7 +531,7 @@ export async function previewQCMonthlyPDF(monthly, p1Record, p2Record, aspects) 
     y += 17;
 
     scoredAspects.forEach((asp) => {
-      const aspData = (monthly.monthly_aspect_scores || {})[asp.id] || {};
+      const aspData = monthlyScoresMap[asp.id] || monthlyScoresMap[asp.aspect_name] || {};
       const avg = Math.floor(((aspData.p1 || 0) + (aspData.p2 || 0)) / 2);
       const desc = asp[`score_${avg}_description`];
       if (!desc) return;
