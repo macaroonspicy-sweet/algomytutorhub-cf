@@ -87,20 +87,28 @@ const GRADE_RGB = {
 // ── NEW: QC Evaluation PDF (per periode) ──────────────────────────────────────
 export async function generateQCEvaluationPDF(inputRecord, aspects, { returnBlob = false } = {}) {
   let record = { ...(inputRecord || {}) };
+  let scoresMap = parseJsonObjectSafe(record.aspect_scores);
 
-  // Jika aspect_scores belum ikut terbawa (karena DEFAULT_SAFE_COLUMNS), fetch lengkap dari D1
-  if (record.id && !record.aspect_scores) {
-    const { data } = await supabase
+  const needsFetch =
+    record.id &&
+    (Object.keys(scoresMap).length === 0 || !record.admin_qc_name || !record.final_grade);
+
+  if (needsFetch) {
+    const { data, error } = await supabase
       .from('QCRecord')
-      .select('id, admin_qc_id, admin_qc_name, tutor_id, tutor_name, tutor_photo, tutor_telegram, period, period_month, period_year, record_date, aspect_scores, evaluation_score, final_grade, auto_generated_notes, notes, is_sample, created_date, updated_date, created_by_id, module_name, course_name')
+      .select('id, admin_qc_id, admin_qc_name, tutor_id, tutor_name, tutor_photo, tutor_telegram, period, period_month, period_year, record_date, aspect_scores, evaluation_score, final_grade, auto_generated_notes, notes, star_rating, qc_assessments, manual_assessments, created_date, updated_date, created_by_id, is_sample')
       .eq('id', record.id)
       .maybeSingle();
+
+    if (error) {
+      console.error('[QC PDF] Gagal fetch QCRecord dari D1:', error);
+    }
     if (data) {
       record = { ...record, ...data };
+      scoresMap = parseJsonObjectSafe(record.aspect_scores);
     }
   }
 
-  const scoresMap = parseJsonObjectSafe(record.aspect_scores);
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = 210, H = 297;
   const logoDataUrl = await loadImageAsDataUrl(LOGO_URL);
