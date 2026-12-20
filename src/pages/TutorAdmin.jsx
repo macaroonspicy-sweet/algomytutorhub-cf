@@ -696,6 +696,7 @@ export default function TutorAdmin() {
   const [meetings, setMeetings] = useState([]);
   const [meetingAttendances, setMeetingAttendances] = useState([]);
   const [qcRecords, setQcRecords] = useState([]);
+  const [projectCompletions, setProjectCompletions] = useState([]);
 
   // Default otomatis mengikuti bulan, tahun, dan week berjalan hari ini (1-7 = W1, 8-14 = W2, dst.)
   const [selectedMonth, setSelectedMonth] = useState(String(now.getMonth() + 1));
@@ -801,11 +802,32 @@ export default function TutorAdmin() {
         return data || [];
       };
 
-      const [schedRes, fbData, meetData, qcData] = await Promise.all([
+      const fetchProjectCompletions = async () => {
+        let query = supabase
+          .from('TutorProjectCompletion')
+          .select('id, tutor_id, tutor_name, period_year, period_month, completed_projects, total_projects, completion_pct');
+
+        if (yearFilter !== 'all') {
+          query = query.eq('period_year', Number(yearFilter));
+        }
+        if (monthFilter !== 'all') {
+          query = query.eq('period_month', Number(monthFilter));
+        }
+
+        const { data, error } = await query;
+        if (error) {
+          console.warn('TutorProjectCompletion fetch skipped:', error.message);
+          return [];
+        }
+        return data || [];
+      };
+
+      const [schedRes, fbData, meetData, qcData, pcData] = await Promise.all([
         fetchSchedules(SCHEDULE_COLUMNS),
         fetchFeedbacks(FEEDBACK_COLUMNS),
         fetchMeetings(),
         fetchQc(QC_COLUMNS),
+        fetchProjectCompletions(),
       ]);
 
       if (schedRes.count !== null && schedRes.count !== undefined) {
@@ -815,6 +837,7 @@ export default function TutorAdmin() {
       setFeedbackAssignments(fbData);
       setMeetings(meetData);
       setQcRecords(qcData.filter((q) => !q.is_sample));
+      setProjectCompletions(pcData);
 
       const meetingIds = meetData.map((m) => m.id).filter(Boolean);
       if (meetingIds.length > 0) {
@@ -1546,7 +1569,21 @@ export default function TutorAdmin() {
     }
 
     const dailyPct = null; // Placeholder sampai menu Daily Report terhubung
-    const projectCompletionPct = null; // Placeholder sampai menu Project Completion dibuat
+    const filteredPc = projectCompletions.filter((p) => {
+      if (selectedYear !== 'all' && p.period_year && String(p.period_year) !== selectedYear) {
+        return false;
+      }
+      if (selectedMonth !== 'all' && p.period_month && String(p.period_month) !== selectedMonth) {
+        return false;
+      }
+      if (selectedTutor !== 'all' && !isSameTutor(p.tutor_name, selectedTutor)) return false;
+      return true;
+    });
+
+    const pcCompleted = filteredPc.reduce((s, p) => s + (Number(p.completed_projects) || 0), 0);
+    const pcTotal = filteredPc.reduce((s, p) => s + (Number(p.total_projects) || 0), 0);
+    const projectCompletionPct =
+      pcTotal > 0 ? Number(((pcCompleted / pcTotal) * 100).toFixed(1)) : null;
 
     const discComponents = [
       { val: meetPct, weight: MEETING_WEIGHT },
@@ -1616,12 +1653,16 @@ export default function TutorAdmin() {
       presentCount,
       excusedCount,
       meetTotal: filteredMeetAtt.length,
+      projectCompletionPct,
+      pcCompleted,
+      pcTotal,
       weeklyTrend,
     };
   }, [
     feedbackAssignments,
     meetings,
     meetingAttendances,
+    projectCompletions,
     selectedYear,
     selectedMonth,
     selectedWeek,
@@ -1729,7 +1770,7 @@ export default function TutorAdmin() {
         {
           Metric: 'Discipline (25% × 4)',
           Value: disciplineMetrics.overallPct !== null ? `${disciplineMetrics.overallPct}%` : '-',
-          Detail: `Monthly Feedback: ${disciplineMetrics.fbPct ?? '-'}% | Meeting Presence: ${disciplineMetrics.meetPct ?? '-'}%`,
+          Detail: `Monthly Feedback: ${disciplineMetrics.fbPct ?? '-'}% | Meeting Presence: ${disciplineMetrics.meetPct ?? '-'}% | Project Completion: ${disciplineMetrics.projectCompletionPct ?? '-'}%`,
         },
         {
           Metric: 'QC Result Avg',
@@ -1939,6 +1980,10 @@ export default function TutorAdmin() {
                 {
                   label: `Meeting Presence: ${disciplineMetrics.meetPct !== null ? `${disciplineMetrics.meetPct}%` : '-'}`,
                   className: 'bg-sky-50 text-sky-700 border-sky-200',
+                },
+                {
+                  label: `Project Completion: ${disciplineMetrics.projectCompletionPct !== null ? `${disciplineMetrics.projectCompletionPct}%` : '-'}`,
+                  className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
                 },
               ]}
               onViewChart={() => setChartModal('discipline')}

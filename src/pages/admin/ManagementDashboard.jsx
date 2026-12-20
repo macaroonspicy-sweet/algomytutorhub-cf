@@ -244,6 +244,8 @@ function ManagementDashboard() {
   const [meetings, setMeetings] = useState([]);
   const [meetingAttendances, setMeetingAttendances] = useState([]);
   const [qcRecords, setQcRecords] = useState([]);
+  const [projectCompletions, setProjectCompletions] = useState([]);
+  const [retentionRates, setRetentionRates] = useState([]);
 
   const [selectedYear, setSelectedYear] = useState('2026');
   const [selectedMonth, setSelectedMonth] = useState(String(new Date().getMonth() + 1));
@@ -359,17 +361,73 @@ function ManagementDashboard() {
         return (data || []).filter((q) => !q.is_sample);
       };
 
-      const [schedData, fbData, meetData, qcData] = await Promise.all([
+      const fetchProjectCompletions = async () => {
+        let query = supabase
+          .from('TutorProjectCompletion')
+          .select('id, tutor_id, tutor_name, period_year, period_month, completed_projects, total_projects, completion_pct, notes');
+        if (selectedYear !== 'all' && selectedMonth !== 'all') {
+          const curY = Number(selectedYear);
+          const curM = Number(selectedMonth);
+          const prev = getPrevYearMonth(curY, curM);
+          if (prev.year === curY) {
+            query = query.eq('period_year', curY).in('period_month', [curM, prev.month]);
+          } else {
+            query = query.or(
+              `and(period_year.eq.${curY},period_month.eq.${curM}),and(period_year.eq.${prev.year},period_month.eq.${prev.month})`
+            );
+          }
+        } else if (selectedYear !== 'all') {
+          query = query.eq('period_year', Number(selectedYear));
+        }
+        const { data, error } = await query;
+        if (error) {
+          console.warn('TutorProjectCompletion fetch skipped:', error.message);
+          return [];
+        }
+        return data || [];
+      };
+
+      const fetchRetentionRates = async () => {
+        let query = supabase
+          .from('TutorRetentionRate')
+          .select('id, tutor_id, tutor_name, period_year, period_month, active_students, retained_students, churn_students, retention_pct, notes');
+        if (selectedYear !== 'all' && selectedMonth !== 'all') {
+          const curY = Number(selectedYear);
+          const curM = Number(selectedMonth);
+          const prev = getPrevYearMonth(curY, curM);
+          if (prev.year === curY) {
+            query = query.eq('period_year', curY).in('period_month', [curM, prev.month]);
+          } else {
+            query = query.or(
+              `and(period_year.eq.${curY},period_month.eq.${curM}),and(period_year.eq.${prev.year},period_month.eq.${prev.month})`
+            );
+          }
+        } else if (selectedYear !== 'all') {
+          query = query.eq('period_year', Number(selectedYear));
+        }
+        const { data, error } = await query;
+        if (error) {
+          console.warn('TutorRetentionRate fetch skipped:', error.message);
+          return [];
+        }
+        return data || [];
+      };
+
+      const [schedData, fbData, meetData, qcData, pcData, retData] = await Promise.all([
         fetchSchedules(SCHEDULE_COLUMNS),
         fetchFeedbacks(FEEDBACK_COLUMNS),
         fetchMeetings(),
         fetchQc(QC_COLUMNS),
+        fetchProjectCompletions(),
+        fetchRetentionRates(),
       ]);
 
       setSchedules(schedData);
       setFeedbackAssignments(fbData);
       setMeetings(meetData);
       setQcRecords(qcData);
+      setProjectCompletions(pcData);
+      setRetentionRates(retData);
 
       const meetingIds = meetData.map((m) => m.id).filter(Boolean);
       if (meetingIds.length > 0) {
@@ -524,11 +582,37 @@ function ManagementDashboard() {
         return true;
       });
 
-      // 5. Project completion has no database table/records yet
-      const projectCompletionPct = null;
-      const completedTasksCount = null;
-      const dueTasksCount = null;
-      const tutorsBelow70Project = null;
+      // 5. Project completion (TutorProjectCompletion)
+      const periodProjectCompletions = projectCompletions.filter((p) => {
+        if (p.period_year !== undefined && p.period_year !== null && !matchYear(p.period_year)) {
+          return false;
+        }
+        if (p.period_month !== undefined && p.period_month !== null && !matchMonth(p.period_month)) {
+          return false;
+        }
+        const cat = getCategoryForRecord(p.tutor_id, p.tutor_name, p.notes || '');
+        if (categoryVal !== 'all' && cat !== categoryVal) return false;
+        return true;
+      });
+
+      const completedTasksCount =
+        periodProjectCompletions.length > 0
+          ? periodProjectCompletions.reduce((s, p) => s + (Number(p.completed_projects) || 0), 0)
+          : null;
+      const dueTasksCount =
+        periodProjectCompletions.length > 0
+          ? periodProjectCompletions.reduce((s, p) => s + (Number(p.total_projects) || 0), 0)
+          : null;
+      const projectCompletionPct =
+        dueTasksCount !== null && dueTasksCount > 0
+          ? Number(((completedTasksCount / dueTasksCount) * 100).toFixed(1))
+          : null;
+      const tutorsBelow70Project =
+        periodProjectCompletions.length > 0
+          ? periodProjectCompletions.filter(
+              (p) => p.completion_pct !== null && Number(p.completion_pct) < 70
+            ).length
+          : null;
 
       const tutorRoster = tutors.filter((t) => {
         if (categoryVal === 'all') return true;
@@ -607,8 +691,30 @@ function ManagementDashboard() {
         const p1Score = avgScore(p1Items);
         const p2Score = avgScore(p2Items);
 
-        const tutorProjectCompletionPct = null;
-        const qcProjectScore = qcScore;
+        const tutorProjectCompletions = periodProjectCompletions.filter(
+          (p) => (p.tutor_id && p.tutor_id === tutor.id) || isSameTutor(p.tutor_name, tName)
+        );
+        const tutorProjectCompleted = tutorProjectCompletions.reduce(
+          (s, p) => s + (Number(p.completed_projects) || 0),
+          0
+        );
+        const tutorProjectTotal = tutorProjectCompletions.reduce(
+          (s, p) => s + (Number(p.total_projects) || 0),
+          0
+        );
+        const tutorProjectCompletionPct =
+          tutorProjectTotal > 0
+            ? Number(((tutorProjectCompleted / tutorProjectTotal) * 100).toFixed(1))
+            : tutorProjectCompletions.length > 0 &&
+              tutorProjectCompletions[0].completion_pct !== null
+            ? Number(Number(tutorProjectCompletions[0].completion_pct).toFixed(1))
+            : null;
+
+        const qcProjParts = [qcScore, tutorProjectCompletionPct].filter((v) => v !== null);
+        const qcProjectScore =
+          qcProjParts.length > 0
+            ? Number((qcProjParts.reduce((a, b) => a + b, 0) / qcProjParts.length).toFixed(1))
+            : null;
         const overallScore =
           disciplinePct !== null && qcProjectScore !== null
             ? Number(((disciplinePct + qcProjectScore) / 2).toFixed(1))
@@ -655,6 +761,8 @@ function ManagementDashboard() {
           p2Score,
           qcItems: tQc,
           projectCompletionPct: tutorProjectCompletionPct,
+          projectCompletedCount: tutorProjectCompleted,
+          projectTotalCount: tutorProjectTotal,
           qcProjectScore,
           overallScore,
           tier,
@@ -733,7 +841,13 @@ function ManagementDashboard() {
           : 'Not scored';
 
       const tutorsWithNoQc = activeScorecards.filter((s) => s.qcScore === null).length;
-      const qcPlusProjectScore = qcAvg;
+      const qcProjAvgParts = [qcAvg, projectCompletionPct].filter((v) => v !== null);
+      const qcPlusProjectScore =
+        qcProjAvgParts.length > 0
+          ? Number(
+              (qcProjAvgParts.reduce((a, b) => a + b, 0) / qcProjAvgParts.length).toFixed(1)
+            )
+          : null;
       const tutorsBelow70QcProj = activeScorecards.filter(
         (s) => s.qcProjectScore !== null && s.qcProjectScore < 70
       ).length;
@@ -780,7 +894,16 @@ function ManagementDashboard() {
         tierCounts,
       };
     },
-    [tutors, schedules, feedbackAssignments, meetings, meetingAttendances, qcRecords]
+    [
+      tutors,
+      schedules,
+      feedbackAssignments,
+      meetings,
+      meetingAttendances,
+      qcRecords,
+      projectCompletions,
+      retentionRates,
+    ]
   );
 
   const currentSnapshot = useMemo(
@@ -1093,11 +1216,25 @@ function ManagementDashboard() {
 
     if (metricKey === 'project') {
       return (
-        <div className="rounded-xl border border-border bg-secondary/40 p-4 text-center space-y-1">
-          <div className="text-sm font-semibold text-foreground">Project completion</div>
-          <p className="text-xs text-muted-foreground">
-            No project completion data is available yet for {row.tutor}.
-          </p>
+        <div className="grid grid-cols-3 gap-3">
+          <div className="rounded-xl border border-border bg-secondary/40 p-3.5 text-center">
+            <div className="text-[11px] text-muted-foreground">Completion Rate</div>
+            <div className="text-2xl font-bold text-foreground mt-1">
+              {row.projectCompletionPct !== null ? `${row.projectCompletionPct}%` : '-'}
+            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-secondary/40 p-3.5 text-center">
+            <div className="text-[11px] text-muted-foreground">Completed</div>
+            <div className="text-2xl font-bold text-primary mt-1">
+              {row.projectTotalCount > 0 ? row.projectCompletedCount : '-'}
+            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-secondary/40 p-3.5 text-center">
+            <div className="text-[11px] text-muted-foreground">Assigned</div>
+            <div className="text-2xl font-bold text-foreground mt-1">
+              {row.projectTotalCount > 0 ? row.projectTotalCount : '-'}
+            </div>
+          </div>
         </div>
       );
     }
