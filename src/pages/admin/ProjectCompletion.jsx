@@ -52,12 +52,16 @@ const WEEKS = [
   { value: '5', label: 'Week 5' },
 ];
 
-const normalizeName = (name) =>
+// Sort token kata agar kebal terhadap nama depan-belakang yang terbalik
+const normalizeTokens = (name) =>
   (name || '')
     .toLowerCase()
     .replace(/\b(binti|bin|md|mohd|muhammad)\b/g, '')
-    .replace(/[^a-z0-9]/g, '')
-    .trim();
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort()
+    .join('');
 
 const makeSlugTutorId = (name) =>
   (name || 'tutor')
@@ -125,7 +129,7 @@ export default function ProjectCompletion() {
       if (recErr) throw recErr;
       setRecords(recData || []);
 
-      // Opsional: ambil daftar master tutor untuk pencocokan tutor_id otomatis
+      // Ambil daftar master tutor untuk pencocokan tutor_id otomatis
       const { data: tData } = await supabase
         .from('Tutor')
         .select('id, name, full_name, tutor_name')
@@ -146,10 +150,10 @@ export default function ProjectCompletion() {
 
   const resolveTutorId = (rawName, explicitId = '') => {
     if (explicitId && explicitId.trim()) return explicitId.trim();
-    const normInput = normalizeName(rawName);
+    const normInput = normalizeTokens(rawName);
     const matched = tutorsMaster.find((t) => {
       const candidate = t.tutor_name || t.full_name || t.name || '';
-      const normCand = normalizeName(candidate);
+      const normCand = normalizeTokens(candidate);
       return (
         normCand &&
         normInput &&
@@ -260,7 +264,7 @@ export default function ProjectCompletion() {
         const existing = records.find(
           (r) =>
             String(r.tutor_id) === String(tutorId) ||
-            normalizeName(r.tutor_name) === normalizeName(cleanName)
+            normalizeTokens(r.tutor_name) === normalizeTokens(cleanName)
         );
         if (existing?.id) {
           const { error } = await supabase
@@ -362,16 +366,16 @@ export default function ProjectCompletion() {
     setSaving(true);
     try {
       const existingById = new Map();
-      const existingByName = new Map();
+      const existingByTokens = new Map();
       records.forEach((r) => {
         if (r.tutor_id) existingById.set(String(r.tutor_id), r);
-        existingByName.set(normalizeName(r.tutor_name), r);
+        existingByTokens.set(normalizeTokens(r.tutor_name), r);
       });
 
       for (const row of rows) {
         const existing =
           existingById.get(String(row.tutor_id)) ||
-          existingByName.get(normalizeName(row.tutor_name));
+          existingByTokens.get(normalizeTokens(row.tutor_name));
 
         if (existing?.id) {
           const { error } = await supabase
