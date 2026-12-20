@@ -129,12 +129,19 @@ export default function ProjectCompletion() {
       if (recErr) throw recErr;
       setRecords(recData || []);
 
-      // Ambil daftar master tutor untuk pencocokan tutor_id & tutor_name asli
-      const { data: tData } = await supabase
+      // Ambil semua kolom dari tabel Tutor agar tidak gagal jika ada perbedaan nama kolom
+      const { data: tData, error: tErr } = await supabase
         .from('Tutor')
-        .select('id, name, full_name, tutor_name')
+        .select('*')
         .limit(500);
-      if (Array.isArray(tData)) setTutorsMaster(tData);
+
+      if (tErr) {
+        toast.error('Failed to load master Tutor list', {
+          description: tErr.message,
+        });
+      } else if (Array.isArray(tData)) {
+        setTutorsMaster(tData);
+      }
     } catch (err) {
       toast.error('Failed to load Project Completion data', {
         description: err.message,
@@ -147,6 +154,24 @@ export default function ProjectCompletion() {
   useEffect(() => {
     loadData(selectedYear, selectedMonth, selectedWeek);
   }, [selectedYear, selectedMonth, selectedWeek]);
+
+  // Peta master Tutor berdasarkan ID
+  const tutorById = useMemo(() => {
+    const map = new Map();
+    tutorsMaster.forEach((t) => {
+      map.set(String(t.id), t);
+    });
+    return map;
+  }, [tutorsMaster]);
+
+  // Ambil nama asli dari tabel Tutor berdasarkan tutor_id
+  const getDisplayTutorName = (row) => {
+    const master = tutorById.get(String(row.tutor_id));
+    if (master) {
+      return master.tutor_name || master.full_name || master.name || row.tutor_name;
+    }
+    return row.tutor_name;
+  };
 
   // Kembalikan tutor_id & tutor_name asli dari tabel Tutor jika cocok
   const resolveTutor = (rawName, explicitId = '') => {
@@ -186,13 +211,15 @@ export default function ProjectCompletion() {
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return records;
-    return records.filter(
-      (r) =>
-        String(r.tutor_name || '').toLowerCase().includes(q) ||
+    return records.filter((r) => {
+      const displayName = getDisplayTutorName(r);
+      return (
+        String(displayName || '').toLowerCase().includes(q) ||
         String(r.tutor_id || '').toLowerCase().includes(q) ||
         String(r.notes || '').toLowerCase().includes(q)
-    );
-  }, [records, search]);
+      );
+    });
+  }, [records, search, tutorById]);
 
   const summary = useMemo(() => {
     const totalTutors = filteredRecords.length;
@@ -235,7 +262,7 @@ export default function ProjectCompletion() {
     setEditingRow(row);
     setFormData({
       tutor_id: row.tutor_id || '',
-      tutor_name: row.tutor_name || '',
+      tutor_name: getDisplayTutorName(row) || '',
       total_projects: String(row.total_projects ?? ''),
       completed_projects: String(row.completed_projects ?? ''),
       notes: row.notes || '',
@@ -310,7 +337,10 @@ export default function ProjectCompletion() {
   };
 
   const handleDelete = async (row) => {
-    if (!window.confirm(`Delete project completion record for ${row.tutor_name}?`)) {
+    const displayName = getDisplayTutorName(row);
+    if (
+      !window.confirm(`Delete project completion record for ${displayName}?`)
+    ) {
       return;
     }
     try {
@@ -319,7 +349,7 @@ export default function ProjectCompletion() {
         .delete()
         .eq('id', row.id);
       if (error) throw error;
-      toast.success(`Deleted ${row.tutor_name}`);
+      toast.success(`Deleted ${displayName}`);
       setRecords((prev) => prev.filter((item) => item.id !== row.id));
     } catch (err) {
       toast.error('Failed to delete record', { description: err.message });
@@ -382,6 +412,16 @@ export default function ProjectCompletion() {
       return;
     }
 
+    const unmatched = rows.filter((r) => !tutorById.has(String(r.tutor_id)));
+    if (unmatched.length > 0) {
+      toast.warning(
+        `${unmatched.length} name(s) did not match master Tutor DB`,
+        {
+          description: unmatched.map((u) => u.tutor_name).join(', '),
+        }
+      );
+    }
+
     setSaving(true);
     try {
       const existingById = new Map();
@@ -428,7 +468,7 @@ export default function ProjectCompletion() {
       const XLSX = await import('xlsx');
       const exportRows = filteredRecords.map((r) => ({
         'Tutor ID': r.tutor_id,
-        'Teacher Name': r.tutor_name,
+        'Teacher Name': getDisplayTutorName(r),
         Year: r.period_year,
         Month: r.period_month,
         Week: `Week ${r.period_week || selectedWeek}`,
@@ -631,7 +671,7 @@ export default function ProjectCompletion() {
                 <tr key={row.id} className="hover:bg-secondary/30">
                   <td className="py-3">
                     <div className="font-semibold text-foreground">
-                      {row.tutor_name}
+                      {getDisplayTutorName(row)}
                     </div>
                     <div className="text-[11px] text-muted-foreground">
                       ID: {row.tutor_id}
