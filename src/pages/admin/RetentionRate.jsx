@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  CalendarRange,
   ClipboardPaste,
   FileSpreadsheet,
   Loader2,
@@ -44,12 +45,16 @@ const MONTHS = [
   { value: '12', label: 'December' },
 ];
 
-const normalizeName = (name) =>
+// Sort token kata agar kebal terhadap nama depan-belakang yang terbalik
+const normalizeTokens = (name) =>
   (name || '')
     .toLowerCase()
     .replace(/\b(binti|bin|md|mohd|muhammad)\b/g, '')
-    .replace(/[^a-z0-9]/g, '')
-    .trim();
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort()
+    .join('');
 
 const makeSlugTutorId = (name) =>
   (name || 'tutor')
@@ -72,10 +77,34 @@ const getRateBadgeClass = (pct) => {
   return 'bg-rose-50 text-rose-700 border-rose-200';
 };
 
+const formatDateShort = (dateStr) => {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+};
+
+const getPeriodLabel = (row) => {
+  if (row.period_start && row.period_end) {
+    return `${formatDateShort(row.period_start)} – ${formatDateShort(row.period_end)}`;
+  }
+  const mLabel = MONTHS.find((m) => Number(m.value) === Number(row.period_month))?.label || '';
+  return `${mLabel} ${row.period_year || ''}`.trim();
+};
+
 export default function RetentionRate() {
   const now = useMemo(() => new Date(), []);
+  const defaultEnd = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const defaultStart = useMemo(() => {
+    const d = new Date(now);
+    d.setDate(d.getDate() - 6);
+    return d.toISOString().slice(0, 10);
+  }, [now]);
+
   const [selectedMonth, setSelectedMonth] = useState(String(now.getMonth() + 1));
   const [selectedYear, setSelectedYear] = useState(String(now.getFullYear()));
+  const [periodStart, setPeriodStart] = useState(defaultStart);
+  const [periodEnd, setPeriodEnd] = useState(defaultEnd);
   const [search, setSearch] = useState('');
 
   const [records, setRecords] = useState([]);
@@ -91,12 +120,16 @@ export default function RetentionRate() {
     tutor_name: '',
     active_students: '',
     retained_students: '',
+    period_start: defaultStart,
+    period_end: defaultEnd,
     notes: '',
   });
 
   // Modal Paste Bulk
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState('');
+  const [bulkStart, setBulkStart] = useState(defaultStart);
+  const [bulkEnd, setBulkEnd] = useState(defaultEnd);
 
   const loadData = async (yearStr = selectedYear, monthStr = selectedMonth) => {
     setLoading(true);
@@ -111,11 +144,20 @@ export default function RetentionRate() {
       if (recErr) throw recErr;
       setRecords(recData || []);
 
-      const { data: tData } = await supabase
-        .from('Tutor')
-        .select('id, name, full_name, tutor_name')
+      // Ambil daftar master tutor dari tabel CustomUser (sama seperti ProjectCompletion)
+      const { data: tData, error: tErr } = await supabase
+        .from('CustomUser')
+        .select('id, full_name, username, role, is_active')
+        .in('role', ['Tutor', 'Team Leader'])
         .limit(500);
-      if (Array.isArray(tData)) setTutorsMaster(tData);
+
+      if (tErr) {
+        toast.error('Failed to load master Tutor list', {
+          description: tErr.message,
+        });
+      } else if (Array.isArray(tData)) {
+        setTutorsMaster(tData.filter((u) => u.is_active !== false));
+      }
     } catch (err) {
       toast.error('Failed to load Retention Rate data', {
         description: err.message,
@@ -129,12 +171,30 @@ export default function RetentionRate() {
     loadData(selectedYear, selectedMonth);
   }, [selectedYear, selectedMonth]);
 
-  const resolveTutorId = (rawName, explicitId = '') => {
-    if (explicitId && explicitId.trim()) return explicitId.trim();
-    const normInput = normalizeName(rawName);
+  // Peta master Tutor berdasarkan ID
+  const tutorById = useMemo(() => {
+    const map = new Map();
+    tutorsMaster.forEach((t) => {
+      map.set(String(t.id), t);
+    });
+    return map;
+  }, [tutorsMaster]);
+
+  // Ambil nama asli dari tabel CustomUser berdasarkan tutor_id
+  const getDisplayTutorName = (row) => {
+    const master = tutorById.get(String(row.tutor_id));
+    if (master) {
+      return master.full_name || master.username || row.tutor_name;
+    }
+    return row.tutor_name;
+  };
+
+  // Kembalikan tutor_id & tutor_name asli dari tabel CustomUser jika cocok
+  const resolveTutor = (rawName, explicitId = '') => {
+    const normInput = normalizeTokens(rawName);
     const matched = tutorsMaster.find((t) => {
-      const candidate = t.tutor_name || t.full_name || t.name || '';
-      const normCand = normalizeName(candidate);
+      const candidate = t.full_name || t.username || '';
+      const normCand = normalizeTokens(candidate);
       return (
         normCand &&
         normInput &&
@@ -143,19 +203,49 @@ export default function RetentionRate() {
           normInput.includes(normCand))
       );
     });
-    return matched?.id ? String(matched.id) : makeSlugTutorId(rawName);
+
+    if (matched) {
+      return {
+        tutor_id:
+          explicitId && explicitId.trim()
+            ? explicitId.trim()
+            : String(matched.id),
+        tutor_name: matched.full_name || matched.username || rawName,
+      };
+    }
+
+    return {
+      tutor_id:
+        explicitId && explicitId.trim()
+          ? explicitId.trim()
+          : makeSlugTutorId(rawName),
+      tutor_name: rawName,
+    };
+  };
+
+  const getYearMonthFromDate = (dateStr) => {
+    if (dateStr) {
+      const d = new Date(`${dateStr}T00:00:00`);
+      if (!Number.isNaN(d.getTime())) {
+        return { year: d.getFullYear(), month: d.getMonth() + 1 };
+      }
+    }
+    return { year: Number(selectedYear), month: Number(selectedMonth) };
   };
 
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return records;
-    return records.filter(
-      (r) =>
-        String(r.tutor_name || '').toLowerCase().includes(q) ||
+    return records.filter((r) => {
+      const displayName = getDisplayTutorName(r);
+      return (
+        String(displayName || '').toLowerCase().includes(q) ||
         String(r.tutor_id || '').toLowerCase().includes(q) ||
-        String(r.notes || '').toLowerCase().includes(q)
-    );
-  }, [records, search]);
+        String(r.notes || '').toLowerCase().includes(q) ||
+        getPeriodLabel(r).toLowerCase().includes(q)
+      );
+    });
+  }, [records, search, tutorById]);
 
   const summary = useMemo(() => {
     const totalTutors = filteredRecords.length;
@@ -200,6 +290,8 @@ export default function RetentionRate() {
       tutor_name: '',
       active_students: '',
       retained_students: '',
+      period_start: periodStart,
+      period_end: periodEnd,
       notes: '',
     });
     setFormOpen(true);
@@ -209,9 +301,11 @@ export default function RetentionRate() {
     setEditingRow(row);
     setFormData({
       tutor_id: row.tutor_id || '',
-      tutor_name: row.tutor_name || '',
+      tutor_name: getDisplayTutorName(row) || '',
       active_students: String(row.active_students ?? ''),
       retained_students: String(row.retained_students ?? ''),
+      period_start: row.period_start || periodStart,
+      period_end: row.period_end || periodEnd,
       notes: row.notes || '',
     });
     setFormOpen(true);
@@ -229,13 +323,16 @@ export default function RetentionRate() {
     const retained = Number(formData.retained_students) || 0;
     const churn = Math.max(0, active - retained);
     const pct = calcPct(retained, active);
-    const tutorId = resolveTutorId(cleanName, formData.tutor_id);
+    const resolved = resolveTutor(cleanName, formData.tutor_id);
+    const ym = getYearMonthFromDate(formData.period_end || formData.period_start);
 
     const payload = {
-      tutor_id: tutorId,
-      tutor_name: cleanName,
-      period_year: Number(selectedYear),
-      period_month: Number(selectedMonth),
+      tutor_id: resolved.tutor_id,
+      tutor_name: resolved.tutor_name,
+      period_year: ym.year,
+      period_month: ym.month,
+      period_start: formData.period_start || null,
+      period_end: formData.period_end || null,
       active_students: active,
       retained_students: retained,
       churn_students: churn,
@@ -252,19 +349,31 @@ export default function RetentionRate() {
           .update(payload)
           .eq('id', editingRow.id);
         if (error) throw error;
-        toast.success(`Updated ${cleanName} (${pct}%)`);
+        toast.success(`Updated ${resolved.tutor_name} (${pct}%)`);
       } else {
-        const { error } = await supabase
-          .from('TutorRetentionRate')
-          .upsert([payload], {
-            onConflict: 'tutor_id,period_year,period_month',
-          });
-        if (error) throw error;
-        toast.success(`Saved ${cleanName} (${pct}%)`);
+        const existing = records.find(
+          (r) =>
+            String(r.tutor_id) === String(resolved.tutor_id) ||
+            normalizeTokens(r.tutor_name) === normalizeTokens(resolved.tutor_name)
+        );
+        if (existing?.id) {
+          const { error } = await supabase
+            .from('TutorRetentionRate')
+            .update(payload)
+            .eq('id', existing.id);
+          if (error) throw error;
+          toast.success(`Updated ${resolved.tutor_name} (${pct}%)`);
+        } else {
+          const { error } = await supabase
+            .from('TutorRetentionRate')
+            .insert([payload]);
+          if (error) throw error;
+          toast.success(`Saved ${resolved.tutor_name} (${pct}%)`);
+        }
       }
 
       setFormOpen(false);
-      await loadData(selectedYear, selectedMonth);
+      await loadData(String(ym.year), String(ym.month));
     } catch (err) {
       toast.error('Failed to save record', { description: err.message });
     } finally {
@@ -273,7 +382,8 @@ export default function RetentionRate() {
   };
 
   const handleDelete = async (row) => {
-    if (!window.confirm(`Delete retention rate record for ${row.tutor_name}?`)) {
+    const displayName = getDisplayTutorName(row);
+    if (!window.confirm(`Delete retention rate record for ${displayName}?`)) {
       return;
     }
     try {
@@ -282,23 +392,33 @@ export default function RetentionRate() {
         .delete()
         .eq('id', row.id);
       if (error) throw error;
-      toast.success(`Deleted ${row.tutor_name}`);
+      toast.success(`Deleted ${displayName}`);
       setRecords((prev) => prev.filter((item) => item.id !== row.id));
     } catch (err) {
       toast.error('Failed to delete record', { description: err.message });
     }
   };
 
-  // Parse teks paste: Nama Tutor <tab/spasi banyak> Active <tab> Retained
-  const parseBulkLines = (text) => {
+  // Mendukung 2 format paste:
+  // 1) Secondary Sales Overview (6 kolom): Tutor | Total | Prolong | Upgrade | Prolong+Upgrade | Retention%
+  // 2) Format sederhana (3 kolom): Tutor | Active | Retained
+  const parseBulkLines = (text, startDate = bulkStart, endDate = bulkEnd) => {
     const lines = String(text || '')
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
 
+    const ym = getYearMonthFromDate(endDate || startDate);
     const parsed = [];
+
     for (const line of lines) {
-      if (/^teacher\s*name/i.test(line) || /^tutor\s*name/i.test(line)) continue;
+      if (
+        /^teacher\s*name/i.test(line) ||
+        /^tutor\b/i.test(line) ||
+        /^all\s*weeks/i.test(line)
+      ) {
+        continue;
+      }
 
       const cols = line.includes('\t')
         ? line.split('\t').map((c) => c.trim()).filter(Boolean)
@@ -306,23 +426,45 @@ export default function RetentionRate() {
 
       if (cols.length < 3) continue;
 
-      const tutorName = cols[0].replace(/^\+?\s*/, '').trim();
-      const active = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
-      const retained = Number(cols[2].replace(/[^\d.]/g, '')) || 0;
+      const rawTutorName = cols[0].replace(/^\+?\s*/, '').trim();
+      if (!rawTutorName) continue;
+
+      let active = 0;
+      let retained = 0;
+      let notes = null;
+
+      if (cols.length >= 5) {
+        // Format Secondary Sales: Tutor | Total | Prolong | Upgrade | Prolong+Upgrade | Retention%
+        active = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
+        const prolong = Number(cols[2].replace(/[^\d.]/g, '')) || 0;
+        const upgrade = Number(cols[3].replace(/[^\d.]/g, '')) || 0;
+        const prolongPlusUpgrade = Number(cols[4].replace(/[^\d.]/g, ''));
+        retained = Number.isNaN(prolongPlusUpgrade)
+          ? prolong + upgrade
+          : prolongPlusUpgrade;
+        notes = `Prolong: ${prolong}, Upgrade: ${upgrade}`;
+      } else {
+        // Format sederhana: Tutor | Active | Retained
+        active = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
+        retained = Number(cols[2].replace(/[^\d.]/g, '')) || 0;
+      }
+
       const churn = Math.max(0, active - retained);
       const pct = calcPct(retained, active);
+      const resolved = resolveTutor(rawTutorName);
 
-      if (!tutorName) continue;
       parsed.push({
-        tutor_id: resolveTutorId(tutorName),
-        tutor_name: tutorName,
-        period_year: Number(selectedYear),
-        period_month: Number(selectedMonth),
+        tutor_id: resolved.tutor_id,
+        tutor_name: resolved.tutor_name,
+        period_year: ym.year,
+        period_month: ym.month,
+        period_start: startDate || null,
+        period_end: endDate || null,
         active_students: active,
         retained_students: retained,
         churn_students: churn,
         retention_pct: pct,
-        notes: null,
+        notes,
         updated_at: new Date().toISOString(),
       });
     }
@@ -330,25 +472,66 @@ export default function RetentionRate() {
   };
 
   const handleBulkSave = async () => {
-    const rows = parseBulkLines(bulkText);
+    const rows = parseBulkLines(bulkText, bulkStart, bulkEnd);
     if (rows.length === 0) {
       toast.warning('No valid rows detected', {
-        description: 'Use format: Tutor Name [Tab] Active [Tab] Retained',
+        description:
+          'Copy 6 columns from Secondary Sales (Tutor, Total, Prolong, Upgrade, Prolong+Upgrade, Retention) or 3 columns (Tutor, Active, Retained)',
       });
       return;
     }
 
+    const unmatched = rows.filter((r) => !tutorById.has(String(r.tutor_id)));
+    if (unmatched.length > 0) {
+      toast.warning(
+        `${unmatched.length} name(s) did not match master Tutor DB`,
+        {
+          description: unmatched.map((u) => u.tutor_name).join(', '),
+        }
+      );
+    }
+
     setSaving(true);
     try {
-      const { error } = await supabase
-        .from('TutorRetentionRate')
-        .upsert(rows, { onConflict: 'tutor_id,period_year,period_month' });
-      if (error) throw error;
+      const existingById = new Map();
+      const existingByTokens = new Map();
+      records.forEach((r) => {
+        if (r.tutor_id) existingById.set(String(r.tutor_id), r);
+        existingByTokens.set(normalizeTokens(r.tutor_name), r);
+      });
 
-      toast.success(`Imported ${rows.length} tutor retention records`);
+      for (const row of rows) {
+        const existing =
+          existingById.get(String(row.tutor_id)) ||
+          existingByTokens.get(normalizeTokens(row.tutor_name));
+
+        if (existing?.id) {
+          const { error } = await supabase
+            .from('TutorRetentionRate')
+            .update(row)
+            .eq('id', existing.id);
+          if (error) throw error;
+        } else {
+          const { error } = await supabase
+            .from('TutorRetentionRate')
+            .insert([row]);
+          if (error) throw error;
+        }
+      }
+
+      const rangeText =
+        bulkStart && bulkEnd
+          ? `${formatDateShort(bulkStart)} – ${formatDateShort(bulkEnd)}`
+          : '';
+      toast.success(
+        `Imported ${rows.length} tutor retention records${rangeText ? ` (${rangeText})` : ''}`
+      );
       setBulkOpen(false);
       setBulkText('');
-      await loadData(selectedYear, selectedMonth);
+      const ym = getYearMonthFromDate(bulkEnd || bulkStart);
+      setSelectedYear(String(ym.year));
+      setSelectedMonth(String(ym.month));
+      await loadData(String(ym.year), String(ym.month));
     } catch (err) {
       toast.error('Bulk import failed', { description: err.message });
     } finally {
@@ -361,7 +544,8 @@ export default function RetentionRate() {
       const XLSX = await import('xlsx');
       const exportRows = filteredRecords.map((r) => ({
         'Tutor ID': r.tutor_id,
-        'Teacher Name': r.tutor_name,
+        'Teacher Name': getDisplayTutorName(r),
+        Period: getPeriodLabel(r),
         Year: r.period_year,
         Month: r.period_month,
         'Active Students': r.active_students ?? 0,
@@ -406,7 +590,7 @@ export default function RetentionRate() {
             Retention Rate
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Monthly student retention rate per tutor (contributes 15% to overall KPI score).
+            Student retention rate per tutor by date range (contributes 15% to overall KPI score).
           </p>
         </div>
 
@@ -416,7 +600,11 @@ export default function RetentionRate() {
           </Button>
           <Button
             variant="outline"
-            onClick={() => setBulkOpen(true)}
+            onClick={() => {
+              setBulkStart(periodStart);
+              setBulkEnd(periodEnd);
+              setBulkOpen(true);
+            }}
             className="gap-2"
           >
             <ClipboardPaste className="w-4 h-4" /> Paste / Bulk Import
@@ -428,7 +616,7 @@ export default function RetentionRate() {
       </div>
 
       {/* Filter Bar */}
-      <div className="bg-card border border-border rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3">
+      <div className="bg-card border border-border rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-3">
         <Select value={selectedMonth} onValueChange={setSelectedMonth}>
           <SelectTrigger>
             <SelectValue placeholder="Month" />
@@ -452,12 +640,25 @@ export default function RetentionRate() {
           </SelectContent>
         </Select>
 
+        <Input
+          type="date"
+          value={periodStart}
+          onChange={(e) => setPeriodStart(e.target.value)}
+          title="Default Period Start"
+        />
+        <Input
+          type="date"
+          value={periodEnd}
+          onChange={(e) => setPeriodEnd(e.target.value)}
+          title="Default Period End"
+        />
+
         <div className="relative sm:col-span-2">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search tutor name or ID..."
+            placeholder="Search tutor name, ID, or period..."
             className="pl-9"
           />
         </div>
@@ -538,6 +739,7 @@ export default function RetentionRate() {
             <thead className="border-b border-border text-muted-foreground">
               <tr className="text-left">
                 <th className="py-3 font-semibold">Teacher Name</th>
+                <th className="py-3 font-semibold">Period</th>
                 <th className="py-3 font-semibold text-center">Active</th>
                 <th className="py-3 font-semibold text-center">Retained</th>
                 <th className="py-3 font-semibold text-center">Churn</th>
@@ -553,11 +755,14 @@ export default function RetentionRate() {
                 <tr key={row.id} className="hover:bg-secondary/30">
                   <td className="py-3">
                     <div className="font-semibold text-foreground">
-                      {row.tutor_name}
+                      {getDisplayTutorName(row)}
                     </div>
                     <div className="text-[11px] text-muted-foreground">
                       ID: {row.tutor_id}
                     </div>
+                  </td>
+                  <td className="py-3 text-muted-foreground whitespace-nowrap">
+                    {getPeriodLabel(row)}
                   </td>
                   <td className="py-3 text-center font-medium text-foreground">
                     {row.active_students ?? 0}
@@ -633,21 +838,50 @@ export default function RetentionRate() {
 
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-foreground">
-                Tutor ID (optional — auto-matched if empty)
+                Tutor ID (optional — auto-matched from CustomUser)
               </label>
               <Input
                 value={formData.tutor_id}
                 onChange={(e) =>
                   setFormData((p) => ({ ...p, tutor_id: e.target.value }))
                 }
-                placeholder="Auto-generated from master tutor"
+                placeholder="Auto-matched from master tutor"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">
-                  Active Students
+                  Period Start
+                </label>
+                <Input
+                  type="date"
+                  value={formData.period_start}
+                  onChange={(e) =>
+                    setFormData((p) => ({ ...p, period_start: e.target.value }))
+                  }
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">
+                  Period End
+                </label>
+                <Input
+                  type="date"
+                  value={formData.period_end}
+                  onChange={(e) =>
+                    setFormData((p) => ({ ...p, period_end: e.target.value }))
+                  }
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">
+                  Active Students (Total)
                 </label>
                 <Input
                   type="number"
@@ -665,7 +899,7 @@ export default function RetentionRate() {
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">
-                  Retained Students
+                  Retained (Prolong + Upgrade)
                 </label>
                 <Input
                   type="number"
@@ -737,21 +971,43 @@ export default function RetentionRate() {
           </DialogHeader>
 
           <div className="space-y-3 pt-1">
+            <div className="grid grid-cols-2 gap-3 bg-secondary/40 border border-border rounded-xl p-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-foreground flex items-center gap-1">
+                  <CalendarRange className="w-3.5 h-3.5 text-primary" /> Period Start
+                </label>
+                <Input
+                  type="date"
+                  value={bulkStart}
+                  onChange={(e) => setBulkStart(e.target.value)}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-foreground flex items-center gap-1">
+                  <CalendarRange className="w-3.5 h-3.5 text-primary" /> Period End
+                </label>
+                <Input
+                  type="date"
+                  value={bulkEnd}
+                  onChange={(e) => setBulkEnd(e.target.value)}
+                  className="h-8 text-xs"
+                />
+              </div>
+            </div>
+
             <p className="text-xs text-muted-foreground">
-              Paste rows copied from Excel / Google Sheets for{' '}
-              <strong>
-                {MONTHS.find((m) => m.value === selectedMonth)?.label}{' '}
-                {selectedYear}
-              </strong>
-              . Format per line:{' '}
-              <code>Teacher Name [Tab] Active [Tab] Retained</code>
+              Copy kolom <strong>Tutor s/d Retention</strong> dari tab{' '}
+              <code>Overview</code> spreadsheet Secondary Sales (6 kolom:
+              <code>Tutor [Tab] Total [Tab] Prolong [Tab] Upgrade [Tab] Prolong+Upgrade [Tab] Retention</code>
+              ) atau format 3 kolom (<code>Tutor [Tab] Active [Tab] Retained</code>).
             </p>
 
             <textarea
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
               rows={8}
-              placeholder={`Ashley Michelle\t20\t18\nDaffa Nopriliano\t15\t14\nHarris Salsabila Tasya\t12\t10`}
+              placeholder={`Aditya Fataha Dwijaya\t1\t1\t0\t1\t100.0%\nMichelle Ashley\t2\t0\t0\t0\t0.0%\nSalsabila Tasya Harris\t1\t0\t0\t0\t0.0%`}
               className="w-full rounded-xl border border-border bg-background p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
             />
 
@@ -759,7 +1015,7 @@ export default function RetentionRate() {
               <span>
                 Detected valid rows:{' '}
                 <strong className="text-foreground">
-                  {parseBulkLines(bulkText).length}
+                  {parseBulkLines(bulkText, bulkStart, bulkEnd).length}
                 </strong>
               </span>
               <div className="flex gap-2">
