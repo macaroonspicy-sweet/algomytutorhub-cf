@@ -129,10 +129,11 @@ export default function ProjectCompletion() {
       if (recErr) throw recErr;
       setRecords(recData || []);
 
-      // Ambil semua kolom dari tabel Tutor agar tidak gagal jika ada perbedaan nama kolom
+      // Ambil daftar master tutor dari tabel CustomUser
       const { data: tData, error: tErr } = await supabase
-        .from('Tutor')
-        .select('*')
+        .from('CustomUser')
+        .select('id, full_name, username, role, is_active')
+        .in('role', ['Tutor', 'Team Leader'])
         .limit(500);
 
       if (tErr) {
@@ -140,7 +141,7 @@ export default function ProjectCompletion() {
           description: tErr.message,
         });
       } else if (Array.isArray(tData)) {
-        setTutorsMaster(tData);
+        setTutorsMaster(tData.filter((u) => u.is_active !== false));
       }
     } catch (err) {
       toast.error('Failed to load Project Completion data', {
@@ -164,20 +165,20 @@ export default function ProjectCompletion() {
     return map;
   }, [tutorsMaster]);
 
-  // Ambil nama asli dari tabel Tutor berdasarkan tutor_id
+  // Ambil nama asli dari tabel CustomUser berdasarkan tutor_id
   const getDisplayTutorName = (row) => {
     const master = tutorById.get(String(row.tutor_id));
     if (master) {
-      return master.tutor_name || master.full_name || master.name || row.tutor_name;
+      return master.full_name || master.username || row.tutor_name;
     }
     return row.tutor_name;
   };
 
-  // Kembalikan tutor_id & tutor_name asli dari tabel Tutor jika cocok
+  // Kembalikan tutor_id & tutor_name asli dari tabel CustomUser jika cocok
   const resolveTutor = (rawName, explicitId = '') => {
     const normInput = normalizeTokens(rawName);
     const matched = tutorsMaster.find((t) => {
-      const candidate = t.tutor_name || t.full_name || t.name || '';
+      const candidate = t.full_name || t.username || '';
       const normCand = normalizeTokens(candidate);
       return (
         normCand &&
@@ -194,8 +195,7 @@ export default function ProjectCompletion() {
           explicitId && explicitId.trim()
             ? explicitId.trim()
             : String(matched.id),
-        tutor_name:
-          matched.tutor_name || matched.full_name || matched.name || rawName,
+        tutor_name: matched.full_name || matched.username || rawName,
       };
     }
 
