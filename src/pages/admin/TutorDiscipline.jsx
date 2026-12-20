@@ -126,6 +126,8 @@ export default function TutorDiscipline() {
   const [feedbackAssignments, setFeedbackAssignments] = useState([]);
   const [meetings, setMeetings] = useState([]);
   const [meetingAttendances, setMeetingAttendances] = useState([]);
+  const [projectCompletions, setProjectCompletions] = useState([]);
+  const [dailyFeedbacks, setDailyFeedbacks] = useState([]);
 
   const [selectedMonth, setSelectedMonth] = useState(String(new Date().getMonth() + 1));
   const [selectedYear, setSelectedYear] = useState('2026');
@@ -232,15 +234,59 @@ export default function TutorDiscipline() {
         return data || [];
       };
 
-      const [schedData, fbData, meetData] = await Promise.all([
+      const fetchProjectCompletions = async () => {
+        let query = supabase
+          .from('TutorProjectCompletion')
+          .select('id, tutor_id, tutor_name, period_year, period_month, period_week, completion_pct');
+
+        if (selectedYear !== 'all') {
+          query = query.eq('period_year', Number(selectedYear));
+        }
+        if (selectedMonth !== 'all') {
+          query = query.eq('period_month', Number(selectedMonth));
+        }
+
+        const { data, error } = await query;
+        if (error) return [];
+        return data || [];
+      };
+
+      const fetchDailyFeedbacks = async () => {
+        const tryTable = async (tableName) => {
+          let query = supabase.from(tableName).select('*');
+          const { data, error } = await query;
+          if (error) return null;
+          return data || [];
+        };
+
+        const rows =
+          (await tryTable('DailyFeedbackSubmission')) ??
+          (await tryTable('DailyFeedback')) ??
+          [];
+
+        if (!bounds) return rows;
+        return rows.filter((r) => {
+          const dateStr = String(
+            r.submission_date || r.feedback_date || r.lesson_date || r.created_at || ''
+          ).slice(0, 10);
+          if (!dateStr) return true;
+          return dateStr >= bounds.startDate && dateStr <= bounds.endDate;
+        });
+      };
+
+      const [schedData, fbData, meetData, pcData, dfData] = await Promise.all([
         fetchConductedSchedules(),
         fetchFeedbacks(FEEDBACK_COLUMNS).catch(() => fetchFeedbacks('*')),
         fetchMeetings(),
+        fetchProjectCompletions(),
+        fetchDailyFeedbacks(),
       ]);
 
       setScheduleRecords(schedData);
       setFeedbackAssignments(fbData);
       setMeetings(meetData);
+      setProjectCompletions(pcData);
+      setDailyFeedbacks(dfData);
 
       const meetingIds = meetData.map((m) => m.id).filter(Boolean);
       if (meetingIds.length > 0) {
@@ -293,12 +339,13 @@ export default function TutorDiscipline() {
           return isSameTutor(r.lesson_teacher, tName);
         }).length;
 
-        // 2. Monthly Feedback Target & Submitted (Lesson 4 multiples per class assignment)
+        // 2. Monthly Feedback (25%) — submitted / target * 100%
         const tutorAssignments = feedbackAssignments.filter((a) => {
           if (a.is_sample) return false;
           if (String(a.status || '').toLowerCase() === 'rescheduled') return false;
           const matchUser =
-            (a.tutor_id && a.tutor_id === tutor.id) || isSameTutor(a.tutor_name, tName);
+            (a.tutor_id && String(a.tutor_id) === String(tutor.id)) ||
+            isSameTutor(a.tutor_name, tName);
           if (!matchUser || !isLessonFourMultiple(a)) return false;
 
           if (a.week_start_date) {
@@ -324,12 +371,16 @@ export default function TutorDiscipline() {
           feedbackTarget > 0
             ? Math.min(100, Math.round((feedbackSubmitted / feedbackTarget) * 100))
             : null;
+        const feedbackSummaryText =
+          feedbackTarget > 0
+            ? `${feedbackPct}% (${feedbackSubmitted}/${feedbackTarget})`
+            : '-';
 
-        // 3. Meeting Presence % (Present = 100%, Excused = 75%, Absent = 0%)
+        // 3. Meeting Presence (25%) — Present = 100%, Excused = 75%, Absent = 0%
         const tutorMeetingRecords = meetingAttendances.filter(
           (att) =>
             filteredMeetingIds.has(att.meeting_id) &&
-            (att.tutor_id === tutor.id || isSameTutor(att.tutor_name, tName))
+            (String(att.tutor_id) === String(tutor.id) || isSameTutor(att.tutor_name, tName))
         );
 
         let meetingPct = null;
@@ -347,11 +398,55 @@ export default function TutorDiscipline() {
           meetingSummaryText = `${meetingPct}% (${formattedScore}/${tutorMeetingRecords.length})`;
         }
 
-        // 4. Overall Discipline % & Status
-        const components = [feedbackPct, meetingPct].filter((v) => v !== null);
+        // 4. Project Completion (25%) — avg weekly completion_pct matched by tutor_id
+        const tutorProjectRows = projectCompletions.filter(
+          (pc) =>
+            String(pc.tutor_id) === String(tutor.id) || isSameTutor(pc.tutor_name, tName)
+        );
+        const projectCompletionPct =
+          tutorProjectRows.length > 0
+            ? Math.round(
+                tutorProjectRows.reduce((s, r) => s + (Number(r.completion_pct) || 0), 0) /
+                  tutorProjectRows.length
+              )
+            : null;
+        const projectSummaryText =
+          projectCompletionPct !== null
+            ? `${projectCompletionPct}% (${tutorProjectRows.length} wk)`
+            : '-';
+
+        // 5. Daily Feedback Submission (25%) — approved submissions ratio
+        const tutorDailyRows = dailyFeedbacks.filter(
+          (df) =>
+            (df.tutor_id && String(df.tutor_id) === String(tutor.id)) ||
+            isSameTutor(df.tutor_name || df.teacher_name, tName)
+        );
+        const dailyApprovedCount = tutorDailyRows.filter(
+          (df) => String(df.status || '').trim().toLowerCase() === 'approved'
+        ).length;
+        const dailyFeedbackPct =
+          tutorDailyRows.length > 0
+            ? Math.min(100, Math.round((dailyApprovedCount / tutorDailyRows.length) * 100))
+            : null;
+        const dailyFeedbackSummaryText =
+          tutorDailyRows.length > 0
+            ? `${dailyFeedbackPct}% (${dailyApprovedCount}/${tutorDailyRows.length})`
+            : '-';
+
+        // 6. Overall Discipline % (25% Monthly Feedback + 25% Meeting + 25% Project + 25% Daily Feedback)
+        const components = [
+          { value: feedbackPct, weight: 0.25 },
+          { value: meetingPct, weight: 0.25 },
+          { value: projectCompletionPct, weight: 0.25 },
+          { value: dailyFeedbackPct, weight: 0.25 },
+        ].filter((c) => c.value !== null);
+
         const disciplinePct =
           components.length > 0
-            ? Math.round(components.reduce((a, b) => a + b, 0) / components.length)
+            ? Math.round(
+                components.reduce((sum, c) => sum + c.value * c.weight, 0) /
+                  components.reduce((sum, c) => sum + c.weight, 0)
+              )
             : null;
 
         let status = '-';
@@ -368,8 +463,15 @@ export default function TutorDiscipline() {
           feedbackSubmitted,
           feedbackTarget,
           feedbackPct,
+          feedbackSummaryText,
           meetingPct,
           meetingSummaryText,
+          projectCompletionPct,
+          projectSummaryText,
+          dailyFeedbackPct,
+          dailyFeedbackSummaryText,
+          dailyApprovedCount,
+          dailyTotalCount: tutorDailyRows.length,
           disciplinePct,
           status,
         };
@@ -390,6 +492,8 @@ export default function TutorDiscipline() {
     scheduleRecords,
     feedbackAssignments,
     meetingAttendances,
+    projectCompletions,
+    dailyFeedbacks,
     filteredMeetings,
     selectedMonth,
     selectedYear,
@@ -586,9 +690,10 @@ export default function TutorDiscipline() {
         Rating: idx + 1,
         'Teacher Name': r.teacherName,
         'Completed Classes': r.completedClasses,
-        'Monthly Feedback Submitted': r.feedbackTarget > 0 ? r.feedbackSubmitted : '-',
-        'Monthly Feedback Target': r.feedbackTarget > 0 ? r.feedbackTarget : '-',
-        'Meeting Presence': r.meetingSummaryText,
+        'Monthly Feedback (25%)': r.feedbackSummaryText,
+        'Meeting Presence (25%)': r.meetingSummaryText,
+        'Project Completion (25%)': r.projectSummaryText,
+        'Daily Feedback (25%)': r.dailyFeedbackSummaryText,
         'Discipline %': r.disciplinePct !== null ? `${r.disciplinePct}%` : '-',
         Status: r.status,
       }));
@@ -647,7 +752,7 @@ export default function TutorDiscipline() {
             Tutor Discipline
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Updated every week • Synced from Completed Classes, Monthly Feedback (Lesson 4 multiples), and QC Meeting Presence.
+            25% Monthly Feedback • 25% Meeting Presence • 25% Project Completion • 25% Daily Feedback Submission
           </p>
         </div>
 
@@ -780,12 +885,13 @@ export default function TutorDiscipline() {
             <table className="w-full text-sm">
               <thead className="bg-amber-50/90 border-b border-amber-200/70 text-xs text-slate-700">
                 <tr className="text-left">
-                  <th className="px-4 py-3 font-semibold w-16 text-center">Rating</th>
+                  <th className="px-4 py-3 font-semibold w-14 text-center">Rank</th>
                   <th className="px-4 py-3 font-semibold">Teacher Name</th>
-                  <th className="px-4 py-3 font-semibold text-center">Completed Classes</th>
-                  <th className="px-4 py-3 font-semibold text-center">Monthly Feedback Submitted</th>
-                  <th className="px-4 py-3 font-semibold text-center">Monthly Feedback Target</th>
-                  <th className="px-4 py-3 font-semibold text-center">Meeting Presence</th>
+                  <th className="px-4 py-3 font-semibold text-center">Classes</th>
+                  <th className="px-4 py-3 font-semibold text-center">Monthly Feedback (25%)</th>
+                  <th className="px-4 py-3 font-semibold text-center">Meeting Presence (25%)</th>
+                  <th className="px-4 py-3 font-semibold text-center">Project Completion (25%)</th>
+                  <th className="px-4 py-3 font-semibold text-center">Daily Feedback (25%)</th>
                   <th className="px-4 py-3 font-semibold text-center">Discipline %</th>
                   <th className="px-4 py-3 font-semibold text-right">Status</th>
                 </tr>
@@ -793,7 +899,7 @@ export default function TutorDiscipline() {
               <tbody className="divide-y divide-border">
                 {searchedRows.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-muted-foreground text-sm">
+                    <td colSpan={9} className="py-10 text-center text-muted-foreground text-sm">
                       No tutor records found.
                     </td>
                   </tr>
@@ -809,14 +915,17 @@ export default function TutorDiscipline() {
                       <td className="px-4 py-3 text-center font-semibold text-foreground">
                         {row.completedClasses}
                       </td>
-                      <td className="px-4 py-3 text-center text-foreground">
-                        {row.feedbackTarget > 0 ? row.feedbackSubmitted : '-'}
-                      </td>
-                      <td className="px-4 py-3 text-center text-muted-foreground">
-                        {row.feedbackTarget > 0 ? row.feedbackTarget : '-'}
+                      <td className="px-4 py-3 text-center text-xs font-medium text-foreground whitespace-nowrap">
+                        {row.feedbackSummaryText}
                       </td>
                       <td className="px-4 py-3 text-center text-xs font-medium text-foreground whitespace-nowrap">
                         {row.meetingSummaryText}
+                      </td>
+                      <td className="px-4 py-3 text-center text-xs font-medium text-foreground whitespace-nowrap">
+                        {row.projectSummaryText}
+                      </td>
+                      <td className="px-4 py-3 text-center text-xs font-medium text-foreground whitespace-nowrap">
+                        {row.dailyFeedbackSummaryText}
                       </td>
                       <td className="px-4 py-3 text-center font-bold text-primary whitespace-nowrap">
                         {row.disciplinePct !== null ? `${row.disciplinePct}%` : '-'}
