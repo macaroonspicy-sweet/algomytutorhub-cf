@@ -63,11 +63,11 @@ const makeSlugTutorId = (name) =>
     .replace(/^_|_$/g, '')
     .slice(0, 60);
 
-const calcPct = (retained, active) => {
+const calcPct = (retained, total) => {
   const r = Number(retained) || 0;
-  const a = Number(active) || 0;
-  if (a <= 0) return 0;
-  return Number(((r / a) * 100).toFixed(1));
+  const t = Number(total) || 0;
+  if (t <= 0) return 0;
+  return Number(((r / t) * 100).toFixed(1));
 };
 
 const getRateBadgeClass = (pct) => {
@@ -118,7 +118,9 @@ export default function RetentionRate() {
   const [formData, setFormData] = useState({
     tutor_id: '',
     tutor_name: '',
-    active_students: '',
+    total_students: '',
+    prolong_students: '',
+    upgrade_students: '',
     retained_students: '',
     period_start: defaultStart,
     period_end: defaultEnd,
@@ -144,7 +146,7 @@ export default function RetentionRate() {
       if (recErr) throw recErr;
       setRecords(recData || []);
 
-      // Ambil daftar master tutor dari tabel CustomUser (sama seperti ProjectCompletion)
+      // Ambil daftar master tutor dari tabel CustomUser
       const { data: tData, error: tErr } = await supabase
         .from('CustomUser')
         .select('id, full_name, username, role, is_active')
@@ -249,8 +251,8 @@ export default function RetentionRate() {
 
   const summary = useMemo(() => {
     const totalTutors = filteredRecords.length;
-    const totalActive = filteredRecords.reduce(
-      (s, r) => s + (Number(r.active_students) || 0),
+    const totalStudents = filteredRecords.reduce(
+      (s, r) => s + (Number(r.total_students) || 0),
       0
     );
     const totalRetained = filteredRecords.reduce(
@@ -258,10 +260,14 @@ export default function RetentionRate() {
       0
     );
     const totalChurn = filteredRecords.reduce(
-      (s, r) => s + (Number(r.churn_students) || 0),
+      (s, r) =>
+        s +
+        (r.churn_students !== undefined && r.churn_students !== null
+          ? Number(r.churn_students)
+          : Math.max(0, (Number(r.total_students) || 0) - (Number(r.retained_students) || 0))),
       0
     );
-    const overallPct = calcPct(totalRetained, totalActive);
+    const overallPct = calcPct(totalRetained, totalStudents);
     const avgTutorPct =
       totalTutors > 0
         ? Number(
@@ -275,7 +281,7 @@ export default function RetentionRate() {
         : 0;
     return {
       totalTutors,
-      totalActive,
+      totalStudents,
       totalRetained,
       totalChurn,
       overallPct,
@@ -288,7 +294,9 @@ export default function RetentionRate() {
     setFormData({
       tutor_id: '',
       tutor_name: '',
-      active_students: '',
+      total_students: '',
+      prolong_students: '',
+      upgrade_students: '',
       retained_students: '',
       period_start: periodStart,
       period_end: periodEnd,
@@ -302,7 +310,9 @@ export default function RetentionRate() {
     setFormData({
       tutor_id: row.tutor_id || '',
       tutor_name: getDisplayTutorName(row) || '',
-      active_students: String(row.active_students ?? ''),
+      total_students: String(row.total_students ?? ''),
+      prolong_students: String(row.prolong_students ?? ''),
+      upgrade_students: String(row.upgrade_students ?? ''),
       retained_students: String(row.retained_students ?? ''),
       period_start: row.period_start || periodStart,
       period_end: row.period_end || periodEnd,
@@ -319,10 +329,16 @@ export default function RetentionRate() {
       return;
     }
 
-    const active = Number(formData.active_students) || 0;
-    const retained = Number(formData.retained_students) || 0;
-    const churn = Math.max(0, active - retained);
-    const pct = calcPct(retained, active);
+    const total = Number(formData.total_students) || 0;
+    const prolong = Number(formData.prolong_students) || 0;
+    const upgrade = Number(formData.upgrade_students) || 0;
+    const retainedInput = formData.retained_students;
+    const retained =
+      retainedInput !== '' && retainedInput !== null && retainedInput !== undefined
+        ? Number(retainedInput) || 0
+        : prolong + upgrade;
+    const churn = Math.max(0, total - retained);
+    const pct = calcPct(retained, total);
     const resolved = resolveTutor(cleanName, formData.tutor_id);
     const ym = getYearMonthFromDate(formData.period_end || formData.period_start);
 
@@ -333,11 +349,13 @@ export default function RetentionRate() {
       period_month: ym.month,
       period_start: formData.period_start || null,
       period_end: formData.period_end || null,
-      active_students: active,
+      total_students: total,
+      prolong_students: prolong,
+      upgrade_students: upgrade,
       retained_students: retained,
       churn_students: churn,
       retention_pct: pct,
-      notes: formData.notes.trim() || null,
+      notes: formData.notes.trim() || `Prolong: ${prolong}, Upgrade: ${upgrade}`,
       updated_at: new Date().toISOString(),
     };
 
@@ -373,6 +391,8 @@ export default function RetentionRate() {
       }
 
       setFormOpen(false);
+      setSelectedYear(String(ym.year));
+      setSelectedMonth(String(ym.month));
       await loadData(String(ym.year), String(ym.month));
     } catch (err) {
       toast.error('Failed to save record', { description: err.message });
@@ -401,7 +421,7 @@ export default function RetentionRate() {
 
   // Mendukung 2 format paste:
   // 1) Secondary Sales Overview (6 kolom): Tutor | Total | Prolong | Upgrade | Prolong+Upgrade | Retention%
-  // 2) Format sederhana (3 kolom): Tutor | Active | Retained
+  // 2) Format sederhana (3 kolom): Tutor | Total | Retained
   const parseBulkLines = (text, startDate = bulkStart, endDate = bulkEnd) => {
     const lines = String(text || '')
       .split(/\r?\n/)
@@ -429,28 +449,30 @@ export default function RetentionRate() {
       const rawTutorName = cols[0].replace(/^\+?\s*/, '').trim();
       if (!rawTutorName) continue;
 
-      let active = 0;
+      let total = 0;
+      let prolong = 0;
+      let upgrade = 0;
       let retained = 0;
       let notes = null;
 
       if (cols.length >= 5) {
         // Format Secondary Sales: Tutor | Total | Prolong | Upgrade | Prolong+Upgrade | Retention%
-        active = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
-        const prolong = Number(cols[2].replace(/[^\d.]/g, '')) || 0;
-        const upgrade = Number(cols[3].replace(/[^\d.]/g, '')) || 0;
+        total = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
+        prolong = Number(cols[2].replace(/[^\d.]/g, '')) || 0;
+        upgrade = Number(cols[3].replace(/[^\d.]/g, '')) || 0;
         const prolongPlusUpgrade = Number(cols[4].replace(/[^\d.]/g, ''));
         retained = Number.isNaN(prolongPlusUpgrade)
           ? prolong + upgrade
           : prolongPlusUpgrade;
         notes = `Prolong: ${prolong}, Upgrade: ${upgrade}`;
       } else {
-        // Format sederhana: Tutor | Active | Retained
-        active = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
+        // Format sederhana: Tutor | Total | Retained
+        total = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
         retained = Number(cols[2].replace(/[^\d.]/g, '')) || 0;
       }
 
-      const churn = Math.max(0, active - retained);
-      const pct = calcPct(retained, active);
+      const churn = Math.max(0, total - retained);
+      const pct = calcPct(retained, total);
       const resolved = resolveTutor(rawTutorName);
 
       parsed.push({
@@ -460,7 +482,9 @@ export default function RetentionRate() {
         period_month: ym.month,
         period_start: startDate || null,
         period_end: endDate || null,
-        active_students: active,
+        total_students: total,
+        prolong_students: prolong,
+        upgrade_students: upgrade,
         retained_students: retained,
         churn_students: churn,
         retention_pct: pct,
@@ -476,7 +500,7 @@ export default function RetentionRate() {
     if (rows.length === 0) {
       toast.warning('No valid rows detected', {
         description:
-          'Copy 6 columns from Secondary Sales (Tutor, Total, Prolong, Upgrade, Prolong+Upgrade, Retention) or 3 columns (Tutor, Active, Retained)',
+          'Copy 6 columns from Secondary Sales (Tutor, Total, Prolong, Upgrade, Prolong+Upgrade, Retention) or 3 columns (Tutor, Total, Retained)',
       });
       return;
     }
@@ -548,9 +572,13 @@ export default function RetentionRate() {
         Period: getPeriodLabel(r),
         Year: r.period_year,
         Month: r.period_month,
-        'Active Students': r.active_students ?? 0,
-        'Retained Students': r.retained_students ?? 0,
-        'Churn Students': r.churn_students ?? 0,
+        Total: r.total_students ?? 0,
+        Prolong: r.prolong_students ?? 0,
+        Upgrade: r.upgrade_students ?? 0,
+        'Prolong + Upgrade': r.retained_students ?? 0,
+        Churn:
+          r.churn_students ??
+          Math.max(0, (Number(r.total_students) || 0) - (Number(r.retained_students) || 0)),
         'Retention Rate (%)': r.retention_pct ?? 0,
         Notes: r.notes || '',
       }));
@@ -570,14 +598,14 @@ export default function RetentionRate() {
     }
   };
 
-  const previewPct = calcPct(
-    formData.retained_students,
-    formData.active_students
-  );
+  const previewRetained =
+    formData.retained_students !== ''
+      ? Number(formData.retained_students) || 0
+      : (Number(formData.prolong_students) || 0) + (Number(formData.upgrade_students) || 0);
+  const previewPct = calcPct(previewRetained, formData.total_students);
   const previewChurn = Math.max(
     0,
-    (Number(formData.active_students) || 0) -
-      (Number(formData.retained_students) || 0)
+    (Number(formData.total_students) || 0) - previewRetained
   );
 
   return (
@@ -686,10 +714,10 @@ export default function RetentionRate() {
           </div>
           <div>
             <div className="text-2xl font-bold text-foreground">
-              {summary.totalActive}
+              {summary.totalStudents}
             </div>
             <div className="text-xs font-semibold text-muted-foreground">
-              Active Students
+              Total Students
             </div>
           </div>
         </div>
@@ -740,73 +768,85 @@ export default function RetentionRate() {
               <tr className="text-left">
                 <th className="py-3 font-semibold">Teacher Name</th>
                 <th className="py-3 font-semibold">Period</th>
-                <th className="py-3 font-semibold text-center">Active</th>
+                <th className="py-3 font-semibold text-center">Total</th>
+                <th className="py-3 font-semibold text-center">Prolong</th>
+                <th className="py-3 font-semibold text-center">Upgrade</th>
                 <th className="py-3 font-semibold text-center">Retained</th>
                 <th className="py-3 font-semibold text-center">Churn</th>
-                <th className="py-3 font-semibold text-center">
-                  Retention Rate
-                </th>
-                <th className="py-3 font-semibold">Notes</th>
+                <th className="py-3 font-semibold text-center">Retention</th>
                 <th className="py-3 font-semibold text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {filteredRecords.map((row) => (
-                <tr key={row.id} className="hover:bg-secondary/30">
-                  <td className="py-3">
-                    <div className="font-semibold text-foreground">
-                      {getDisplayTutorName(row)}
-                    </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      ID: {row.tutor_id}
-                    </div>
-                  </td>
-                  <td className="py-3 text-muted-foreground whitespace-nowrap">
-                    {getPeriodLabel(row)}
-                  </td>
-                  <td className="py-3 text-center font-medium text-foreground">
-                    {row.active_students ?? 0}
-                  </td>
-                  <td className="py-3 text-center font-medium text-emerald-700">
-                    {row.retained_students ?? 0}
-                  </td>
-                  <td className="py-3 text-center font-medium text-rose-600">
-                    {row.churn_students ?? 0}
-                  </td>
-                  <td className="py-3 text-center">
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getRateBadgeClass(
-                        row.retention_pct
-                      )}`}
-                    >
-                      {Number(row.retention_pct ?? 0).toFixed(1)}%
-                    </span>
-                  </td>
-                  <td className="py-3 text-muted-foreground max-w-xs truncate">
-                    {row.notes || '-'}
-                  </td>
-                  <td className="py-3 text-right">
-                    <div className="inline-flex items-center gap-1">
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        onClick={() => openEditModal(row)}
-                        className="h-8 w-8"
+              {filteredRecords.map((row) => {
+                const churnVal =
+                  row.churn_students !== undefined && row.churn_students !== null
+                    ? row.churn_students
+                    : Math.max(
+                        0,
+                        (Number(row.total_students) || 0) -
+                          (Number(row.retained_students) || 0)
+                      );
+                return (
+                  <tr key={row.id} className="hover:bg-secondary/30">
+                    <td className="py-3">
+                      <div className="font-semibold text-foreground">
+                        {getDisplayTutorName(row)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        ID: {row.tutor_id}
+                      </div>
+                    </td>
+                    <td className="py-3 text-muted-foreground whitespace-nowrap">
+                      {getPeriodLabel(row)}
+                    </td>
+                    <td className="py-3 text-center font-medium text-foreground">
+                      {row.total_students ?? 0}
+                    </td>
+                    <td className="py-3 text-center text-foreground">
+                      {row.prolong_students ?? 0}
+                    </td>
+                    <td className="py-3 text-center text-foreground">
+                      {row.upgrade_students ?? 0}
+                    </td>
+                    <td className="py-3 text-center font-medium text-emerald-700">
+                      {row.retained_students ?? 0}
+                    </td>
+                    <td className="py-3 text-center font-medium text-rose-600">
+                      {churnVal}
+                    </td>
+                    <td className="py-3 text-center">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getRateBadgeClass(
+                          row.retention_pct
+                        )}`}
                       >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </Button>
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        onClick={() => handleDelete(row)}
-                        className="h-8 w-8 text-rose-600 hover:text-rose-700"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                        {Number(row.retention_pct ?? 0).toFixed(1)}%
+                      </span>
+                    </td>
+                    <td className="py-3 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => openEditModal(row)}
+                          className="h-8 w-8"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => handleDelete(row)}
+                          className="h-8 w-8 text-rose-600 hover:text-rose-700"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -831,7 +871,7 @@ export default function RetentionRate() {
                 onChange={(e) =>
                   setFormData((p) => ({ ...p, tutor_name: e.target.value }))
                 }
-                placeholder="e.g. Ashley Michelle"
+                placeholder="e.g. Evelyn Aneira"
                 required
               />
             </div>
@@ -881,20 +921,54 @@ export default function RetentionRate() {
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">
-                  Active Students (Total)
+                  Total Students
                 </label>
                 <Input
                   type="number"
                   min="0"
-                  value={formData.active_students}
+                  value={formData.total_students}
                   onChange={(e) =>
                     setFormData((p) => ({
                       ...p,
-                      active_students: e.target.value,
+                      total_students: e.target.value,
                     }))
                   }
                   placeholder="0"
                   required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">
+                  Prolong
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={formData.prolong_students}
+                  onChange={(e) =>
+                    setFormData((p) => ({
+                      ...p,
+                      prolong_students: e.target.value,
+                    }))
+                  }
+                  placeholder="0"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">
+                  Upgrade
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={formData.upgrade_students}
+                  onChange={(e) =>
+                    setFormData((p) => ({
+                      ...p,
+                      upgrade_students: e.target.value,
+                    }))
+                  }
+                  placeholder="0"
                 />
               </div>
               <div className="space-y-1.5">
@@ -911,8 +985,10 @@ export default function RetentionRate() {
                       retained_students: e.target.value,
                     }))
                   }
-                  placeholder="0"
-                  required
+                  placeholder={String(
+                    (Number(formData.prolong_students) || 0) +
+                      (Number(formData.upgrade_students) || 0)
+                  )}
                 />
               </div>
             </div>
@@ -1000,14 +1076,14 @@ export default function RetentionRate() {
               Copy kolom <strong>Tutor s/d Retention</strong> dari tab{' '}
               <code>Overview</code> spreadsheet Secondary Sales (6 kolom:
               <code>Tutor [Tab] Total [Tab] Prolong [Tab] Upgrade [Tab] Prolong+Upgrade [Tab] Retention</code>
-              ) atau format 3 kolom (<code>Tutor [Tab] Active [Tab] Retained</code>).
+              ) atau format 3 kolom (<code>Tutor [Tab] Total [Tab] Retained</code>).
             </p>
 
             <textarea
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
               rows={8}
-              placeholder={`Aditya Fataha Dwijaya\t1\t1\t0\t1\t100.0%\nMichelle Ashley\t2\t0\t0\t0\t0.0%\nSalsabila Tasya Harris\t1\t0\t0\t0\t0.0%`}
+              placeholder={`Evelyn Aneira\t1\t1\t0\t1\t100.0%\nOkta Agnes Ladyagatha Manik\t2\t1\t0\t1\t50.0%\nDea Nabila Putri\t6\t1\t1\t2\t33.3%`}
               className="w-full rounded-xl border border-border bg-background p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
             />
 
