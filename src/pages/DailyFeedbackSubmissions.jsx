@@ -20,7 +20,6 @@ import {
   Loader2,
   Pencil,
   Search,
-  Send,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -68,11 +67,8 @@ const STATUS_LABEL = {
 
 export default function DailyFeedbackSubmissions() {
   const { currentUser } = useAppAuth();
-  const now = useMemo(() => new Date(), []);
-  const defaultPeriod = now.getDate() <= 15 ? 'Period 1' : 'Period 2';
 
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState(null);
   const [records, setRecords] = useState([]);
 
@@ -82,19 +78,12 @@ export default function DailyFeedbackSubmissions() {
   const [filterPeriod, setFilterPeriod] = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
 
-  // Form submit (Tutor)
-  const [docUrl, setDocUrl] = useState('');
-  const [notes, setNotes] = useState('');
-  const [formPeriod, setFormPeriod] = useState(defaultPeriod);
-  const [formMonth, setFormMonth] = useState(String(now.getMonth() + 1));
-  const [formYear, setFormYear] = useState(String(now.getFullYear()));
-
-  // Edit modal state
+  // Edit modal state (khusus Admin/TL/Head/QC)
   const [editingRow, setEditingRow] = useState(null);
   const [editNotes, setEditNotes] = useState('');
   const [editStatus, setEditStatus] = useState('submitted');
 
-  const userRole = String(currentUser?.role || '').toLowerCase();
+  const userRole = String(currentUser?.role || '').trim().toLowerCase();
   const isAdmin = ['admin', 'head of tutor', 'team leader', 'qc team', 'qc'].includes(userRole);
   const tutorName = currentUser?.full_name || currentUser?.username || '';
   const tutorId = currentUser?.id || null;
@@ -110,12 +99,14 @@ export default function DailyFeedbackSubmissions() {
       if (error) throw error;
       const rows = data || [];
       setRecords(
-        isAdmin || !tutorName
+        isAdmin
           ? rows
           : rows.filter(
               (r) =>
                 (tutorId && String(r.tutor_id) === String(tutorId)) ||
-                String(r.tutor_name || '').toLowerCase() === tutorName.toLowerCase()
+                (tutorName &&
+                  String(r.tutor_name || '').trim().toLowerCase() ===
+                    tutorName.trim().toLowerCase())
             )
       );
     } catch (err) {
@@ -128,8 +119,8 @@ export default function DailyFeedbackSubmissions() {
   }, [isAdmin, tutorId, tutorName]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    if (currentUser) loadData();
+  }, [currentUser, loadData]);
 
   const filteredRecords = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -170,41 +161,6 @@ export default function DailyFeedbackSubmissions() {
     });
     return { total, approved, submitted, pending };
   }, [records]);
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    const cleanUrl = docUrl.trim();
-    if (!cleanUrl) {
-      toast.warning('Google Docs link is required');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const payload = {
-        tutor_id: tutorId ? String(tutorId) : null,
-        tutor_name: tutorName || 'Unknown Tutor',
-        period: formPeriod,
-        period_month: Number(formMonth),
-        period_year: Number(formYear),
-        doc_url: cleanUrl,
-        notes: notes.trim() || null,
-        status: 'submitted',
-      };
-
-      const { error } = await supabase.from('TutorDailyFeedback').insert([payload]);
-      if (error) throw error;
-
-      toast.success('Daily Feedback submitted');
-      setDocUrl('');
-      setNotes('');
-      await loadData();
-    } catch (err) {
-      toast.error('Submission failed', { description: err.message });
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   const handleToggleApproval = async (row) => {
     if (!isAdmin) return;
@@ -367,75 +323,6 @@ export default function DailyFeedbackSubmissions() {
           </div>
         </div>
       </div>
-
-      {/* Form Submit (ditampilkan untuk Tutor) */}
-      {!isAdmin && (
-        <form
-          onSubmit={handleSubmit}
-          className="bg-card border border-border rounded-2xl p-5 shadow-xs space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-foreground">Submit Daily Feedback Proof</h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <Select value={formPeriod} onValueChange={setFormPeriod}>
-                <SelectTrigger className="w-32 h-8 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="Period 1">Period 1</SelectItem>
-                  <SelectItem value="Period 2">Period 2</SelectItem>
-                </SelectContent>
-              </Select>
-              <Select value={formMonth} onValueChange={setFormMonth}>
-                <SelectTrigger className="w-32 h-8 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {MONTHS.map((m) => (
-                    <SelectItem key={m.value} value={m.value}>
-                      {m.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select value={formYear} onValueChange={setFormYear}>
-                <SelectTrigger className="w-24 h-8 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="2026">2026</SelectItem>
-                  <SelectItem value="2025">2025</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <Input
-            type="url"
-            required
-            value={docUrl}
-            onChange={(e) => setDocUrl(e.target.value)}
-            placeholder="https://docs.google.com/document/d/... (screenshot proof of reminder & feedback to parents)"
-          />
-          <textarea
-            rows={2}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Notes (optional)..."
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/20"
-          />
-          <div className="flex justify-end">
-            <Button type="submit" disabled={submitting} className="gap-2">
-              {submitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Send className="w-4 h-4" />
-              )}
-              Submit Daily Feedback
-            </Button>
-          </div>
-        </form>
-      )}
 
       {/* Search & Filter Bar */}
       <div className="bg-card border border-border rounded-2xl p-4 shadow-xs space-y-2">
