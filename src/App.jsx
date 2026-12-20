@@ -25,6 +25,8 @@ import TutorDiscipline from '@/pages/admin/TutorDiscipline';
 import MyMetric from '@/pages/MyMetric';
 import TutorFaq from '@/pages/TutorFaq';
 import CoursesCategory from '@/pages/categories/CoursesCategory';
+import ProjectCompletion from '@/pages/admin/ProjectCompletion';
+import RetentionRate from '@/pages/admin/RetentionRate';
 
 import MyProfile from '@/pages/MyProfile';
 import QCMonthlyPage from '@/pages/admin/QCMonthlyPage';
@@ -110,6 +112,22 @@ const AuthenticatedApp = () => {
             element={
               <RbacRoute rbacKey={['task_management', 'qc_records', 'qc_monthly']}>
                 <TutorDiscipline />
+              </RbacRoute>
+            }
+          />
+          <Route
+            path="/tutor-central/project-completion"
+            element={
+              <RbacRoute rbacKey={['task_management', 'qc_records', 'qc_monthly']}>
+                <ProjectCompletion />
+              </RbacRoute>
+            }
+          />
+          <Route
+            path="/tutor-central/retention-rate"
+            element={
+              <RbacRoute rbacKey={['task_management', 'qc_records', 'qc_monthly']}>
+                <RetentionRate />
               </RbacRoute>
             }
           />

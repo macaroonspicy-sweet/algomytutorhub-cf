@@ -2444,7 +2444,7 @@ export default function TutorAdmin() {
             <DialogTitle>
               {chartModal === 'conducted' && 'Lessons Conducted — Weekly Breakdown'}
               {chartModal === 'attendance' && 'Student Attendance Ratio — Weekly Breakdown'}
-              {chartModal === 'discipline' && 'Discipline Breakdown (75% Monthly Feedback + 25% Meeting Presence)'}
+              {chartModal === 'discipline' && 'Discipline Breakdown (25% Meeting + 25% Feedback + 25% Daily + 25% Project)'}
               {chartModal === 'qc' && 'QC Result Average — Period 1 vs Period 2'}
             </DialogTitle>
           </DialogHeader>
@@ -2487,7 +2487,7 @@ export default function TutorAdmin() {
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-secondary border border-border">
-                  <div className="text-muted-foreground font-medium">Monthly Feedback (75%)</div>
+                  <div className="text-muted-foreground font-medium">Monthly Feedback (25%)</div>
                   <div className="text-xl font-bold text-foreground mt-0.5">
                     {disciplineMetrics.fbPct !== null ? `${disciplineMetrics.fbPct}%` : '-'}
                   </div>

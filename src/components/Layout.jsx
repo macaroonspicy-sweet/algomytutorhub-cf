@@ -39,6 +39,8 @@ const navItems = [
     children: [
       { label: 'Tutor Metric', path: '/tutor-central/metric', rbac: ['task_management', 'qc_records', 'qc_monthly'] },
       { label: 'Discipline', path: '/tutor-central/discipline', rbac: ['task_management', 'qc_records', 'qc_monthly'] },
+      { label: 'Project Completion', path: '/tutor-central/project-completion', rbac: ['task_management', 'qc_records', 'qc_monthly'] },
+      { label: 'Retention Rate', path: '/tutor-central/retention-rate', rbac: ['task_management', 'qc_records', 'qc_monthly'] },
     ],
   },
   { key: 'tasks', label: 'Task Management', icon: ClipboardList, path: '/tasks', rbac: 'task_management' },
