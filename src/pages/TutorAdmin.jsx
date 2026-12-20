@@ -77,8 +77,10 @@ const MONTH_NAME_MAP = {
   dec: 12, december: 12, desember: 12,
 };
 
-const FEEDBACK_WEIGHT = 0.75;
 const MEETING_WEIGHT = 0.25;
+const FEEDBACK_WEIGHT = 0.25;
+const DAILY_WEIGHT = 0.25;
+const PROJECT_COMPLETION_WEIGHT = 0.25;
 const USE_PREV_MONTH_FOR_QC = false;
 
 const SCHEDULE_COLUMNS =
@@ -1543,14 +1545,25 @@ export default function TutorAdmin() {
       );
     }
 
-    let overallPct = null;
-    if (fbPct !== null && meetPct !== null) {
-      overallPct = Number((fbPct * FEEDBACK_WEIGHT + meetPct * MEETING_WEIGHT).toFixed(1));
-    } else if (fbPct !== null) {
-      overallPct = fbPct;
-    } else if (meetPct !== null) {
-      overallPct = meetPct;
-    }
+    const dailyPct = null; // Placeholder sampai menu Daily Report terhubung
+    const projectCompletionPct = null; // Placeholder sampai menu Project Completion dibuat
+
+    const discComponents = [
+      { val: meetPct, weight: MEETING_WEIGHT },
+      { val: fbPct, weight: FEEDBACK_WEIGHT },
+      { val: dailyPct, weight: DAILY_WEIGHT },
+      { val: projectCompletionPct, weight: PROJECT_COMPLETION_WEIGHT },
+    ].filter((c) => c.val !== null);
+
+    const activeDiscWeight = discComponents.reduce((sum, c) => sum + c.weight, 0);
+    const overallPct =
+      activeDiscWeight > 0
+        ? Number(
+            (
+              discComponents.reduce((sum, c) => sum + c.val * c.weight, 0) / activeDiscWeight
+            ).toFixed(1)
+          )
+        : null;
 
     const weeks = ['W1', 'W2', 'W3', 'W4'];
     const weeklyTrend = weeks.map((wk) => {
@@ -1574,14 +1587,17 @@ export default function TutorAdmin() {
         wMeetPct = ((p * 1 + e * 0.75) / wMeet.length) * 100;
       }
 
-      let val = overallPct ?? 0;
-      if (wFbPct !== null && wMeetPct !== null) {
-        val = Number((wFbPct * FEEDBACK_WEIGHT + wMeetPct * MEETING_WEIGHT).toFixed(1));
-      } else if (wFbPct !== null) {
-        val = Number(wFbPct.toFixed(1));
-      } else if (wMeetPct !== null) {
-        val = Number(wMeetPct.toFixed(1));
-      }
+      const wParts = [
+        { val: wMeetPct, weight: MEETING_WEIGHT },
+        { val: wFbPct, weight: FEEDBACK_WEIGHT },
+      ].filter((c) => c.val !== null);
+      const wActiveWeight = wParts.reduce((s, c) => s + c.weight, 0);
+      const val =
+        wActiveWeight > 0
+          ? Number(
+              (wParts.reduce((s, c) => s + c.val * c.weight, 0) / wActiveWeight).toFixed(1)
+            )
+          : overallPct ?? 0;
 
       return {
         week: wk,
@@ -1711,7 +1727,7 @@ export default function TutorAdmin() {
           Detail: `${scheduleMetrics.totalAttended} / ${scheduleMetrics.totalEnrolled} students attended`,
         },
         {
-          Metric: 'Discipline (75/25)',
+          Metric: 'Discipline (25% × 4)',
           Value: disciplineMetrics.overallPct !== null ? `${disciplineMetrics.overallPct}%` : '-',
           Detail: `Monthly Feedback: ${disciplineMetrics.fbPct ?? '-'}% | Meeting Presence: ${disciplineMetrics.meetPct ?? '-'}%`,
         },
@@ -1910,7 +1926,7 @@ export default function TutorAdmin() {
               iconBg="bg-violet-600"
               value={disciplineMetrics.overallPct !== null ? `${disciplineMetrics.overallPct}%` : '-'}
               title="Discipline"
-              subtitle="75% Monthly Feedback + 25% Meeting"
+              subtitle="25% Meeting + 25% Feedback + 25% Daily + 25% Project"
               sparkData={disciplineMetrics.weeklyTrend}
               sparkStroke="#7c3aed"
               progressPct={disciplineMetrics.overallPct ?? 0}
