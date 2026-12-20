@@ -19,6 +19,7 @@ import {
 import TutorTasksPanel from '@/components/tasks/TutorTasksPanel';
 import MyWeeklyFeedbackPanel from '@/components/weekly-feedback/MyWeeklyFeedbackPanel';
 import QCSubmissionPanel from '@/components/qc/QCSubmissionPanel';
+import DailyFeedbackSubmissionPanel from '@/components/qc/DailyFeedbackSubmissionPanel';
 
 const FEEDBACK_WEIGHT = 0.75;
 const MEETING_WEIGHT = 0.25;
@@ -774,7 +775,12 @@ export default function Dashboard() {
         </div>
       )}
 
-      {['Tutor', 'Team Leader'].includes(currentUser?.role) && <QCSubmissionPanel />}
+      {['Tutor', 'Team Leader'].includes(currentUser?.role) && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <QCSubmissionPanel />
+          <DailyFeedbackSubmissionPanel />
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {isAdmin && (
