@@ -44,6 +44,14 @@ const MONTHS = [
   { value: '12', label: 'December' },
 ];
 
+const WEEKS = [
+  { value: '1', label: 'Week 1' },
+  { value: '2', label: 'Week 2' },
+  { value: '3', label: 'Week 3' },
+  { value: '4', label: 'Week 4' },
+  { value: '5', label: 'Week 5' },
+];
+
 const normalizeName = (name) =>
   (name || '')
     .toLowerCase()
@@ -76,6 +84,7 @@ export default function ProjectCompletion() {
   const now = useMemo(() => new Date(), []);
   const [selectedMonth, setSelectedMonth] = useState(String(now.getMonth() + 1));
   const [selectedYear, setSelectedYear] = useState(String(now.getFullYear()));
+  const [selectedWeek, setSelectedWeek] = useState('1');
   const [search, setSearch] = useState('');
 
   const [records, setRecords] = useState([]);
@@ -94,11 +103,15 @@ export default function ProjectCompletion() {
     notes: '',
   });
 
-  // Modal Paste Bulk (dari Excel / Screenshot OCR)
+  // Modal Paste Bulk (dari Excel / Google Sheets)
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState('');
 
-  const loadData = async (yearStr = selectedYear, monthStr = selectedMonth) => {
+  const loadData = async (
+    yearStr = selectedYear,
+    monthStr = selectedMonth,
+    weekStr = selectedWeek
+  ) => {
     setLoading(true);
     try {
       const { data: recData, error: recErr } = await supabase
@@ -106,6 +119,7 @@ export default function ProjectCompletion() {
         .select('*')
         .eq('period_year', Number(yearStr))
         .eq('period_month', Number(monthStr))
+        .eq('period_week', Number(weekStr))
         .order('tutor_name', { ascending: true });
 
       if (recErr) throw recErr;
@@ -127,8 +141,8 @@ export default function ProjectCompletion() {
   };
 
   useEffect(() => {
-    loadData(selectedYear, selectedMonth);
-  }, [selectedYear, selectedMonth]);
+    loadData(selectedYear, selectedMonth, selectedWeek);
+  }, [selectedYear, selectedMonth, selectedWeek]);
 
   const resolveTutorId = (rawName, explicitId = '') => {
     if (explicitId && explicitId.trim()) return explicitId.trim();
@@ -225,6 +239,7 @@ export default function ProjectCompletion() {
       tutor_name: cleanName,
       period_year: Number(selectedYear),
       period_month: Number(selectedMonth),
+      period_week: Number(selectedWeek),
       total_projects: total,
       completed_projects: completed,
       completion_pct: pct,
@@ -242,17 +257,29 @@ export default function ProjectCompletion() {
         if (error) throw error;
         toast.success(`Updated ${cleanName} (${pct}%)`);
       } else {
-        const { error } = await supabase
-          .from('TutorProjectCompletion')
-          .upsert([payload], {
-            onConflict: 'tutor_id,period_year,period_month',
-          });
-        if (error) throw error;
-        toast.success(`Saved ${cleanName} (${pct}%)`);
+        const existing = records.find(
+          (r) =>
+            String(r.tutor_id) === String(tutorId) ||
+            normalizeName(r.tutor_name) === normalizeName(cleanName)
+        );
+        if (existing?.id) {
+          const { error } = await supabase
+            .from('TutorProjectCompletion')
+            .update(payload)
+            .eq('id', existing.id);
+          if (error) throw error;
+          toast.success(`Updated ${cleanName} (${pct}%)`);
+        } else {
+          const { error } = await supabase
+            .from('TutorProjectCompletion')
+            .insert([payload]);
+          if (error) throw error;
+          toast.success(`Saved ${cleanName} (${pct}%)`);
+        }
       }
 
       setFormOpen(false);
-      await loadData(selectedYear, selectedMonth);
+      await loadData(selectedYear, selectedMonth, selectedWeek);
     } catch (err) {
       toast.error('Failed to save record', { description: err.message });
     } finally {
@@ -287,7 +314,13 @@ export default function ProjectCompletion() {
     const parsed = [];
     for (const line of lines) {
       // Abaikan baris header
-      if (/^teacher\s*name/i.test(line) || /^tutor\s*name/i.test(line)) continue;
+      if (
+        /^teacher\s*name/i.test(line) ||
+        /^tutor\s*name/i.test(line) ||
+        /^project\s*completeness/i.test(line)
+      ) {
+        continue;
+      }
 
       const cols = line.includes('\t')
         ? line.split('\t').map((c) => c.trim()).filter(Boolean)
@@ -306,6 +339,7 @@ export default function ProjectCompletion() {
         tutor_name: tutorName,
         period_year: Number(selectedYear),
         period_month: Number(selectedMonth),
+        period_week: Number(selectedWeek),
         total_projects: total,
         completed_projects: completed,
         completion_pct: pct,
@@ -327,15 +361,38 @@ export default function ProjectCompletion() {
 
     setSaving(true);
     try {
-      const { error } = await supabase
-        .from('TutorProjectCompletion')
-        .upsert(rows, { onConflict: 'tutor_id,period_year,period_month' });
-      if (error) throw error;
+      const existingById = new Map();
+      const existingByName = new Map();
+      records.forEach((r) => {
+        if (r.tutor_id) existingById.set(String(r.tutor_id), r);
+        existingByName.set(normalizeName(r.tutor_name), r);
+      });
 
-      toast.success(`Imported ${rows.length} tutor project completion records`);
+      for (const row of rows) {
+        const existing =
+          existingById.get(String(row.tutor_id)) ||
+          existingByName.get(normalizeName(row.tutor_name));
+
+        if (existing?.id) {
+          const { error } = await supabase
+            .from('TutorProjectCompletion')
+            .update(row)
+            .eq('id', existing.id);
+          if (error) throw error;
+        } else {
+          const { error } = await supabase
+            .from('TutorProjectCompletion')
+            .insert([row]);
+          if (error) throw error;
+        }
+      }
+
+      toast.success(
+        `Imported ${rows.length} tutor project completion records (Week ${selectedWeek})`
+      );
       setBulkOpen(false);
       setBulkText('');
-      await loadData(selectedYear, selectedMonth);
+      await loadData(selectedYear, selectedMonth, selectedWeek);
     } catch (err) {
       toast.error('Bulk import failed', { description: err.message });
     } finally {
@@ -351,6 +408,7 @@ export default function ProjectCompletion() {
         'Teacher Name': r.tutor_name,
         Year: r.period_year,
         Month: r.period_month,
+        Week: `Week ${r.period_week || selectedWeek}`,
         'Projects Assigned': r.total_projects ?? 0,
         'Projects Completed': r.completed_projects ?? 0,
         'Completeness Rate (%)': r.completion_pct ?? 0,
@@ -364,7 +422,7 @@ export default function ProjectCompletion() {
       );
       XLSX.writeFile(
         wb,
-        `Tutor_Project_Completion_${selectedMonth}_${selectedYear}.xlsx`
+        `Tutor_Project_Completion_${selectedMonth}_${selectedYear}_W${selectedWeek}.xlsx`
       );
       toast.success('Excel file downloaded');
     } catch (err) {
@@ -387,7 +445,7 @@ export default function ProjectCompletion() {
             Project Completion
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Monthly student project completion rate per tutor (contributes 25% to Discipline KPI).
+            Weekly student project completion rate per tutor (contributes 25% to Discipline KPI).
           </p>
         </div>
 
@@ -409,7 +467,7 @@ export default function ProjectCompletion() {
       </div>
 
       {/* Filter Bar */}
-      <div className="bg-card border border-border rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3">
+      <div className="bg-card border border-border rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3">
         <Select value={selectedMonth} onValueChange={setSelectedMonth}>
           <SelectTrigger>
             <SelectValue placeholder="Month" />
@@ -430,6 +488,19 @@ export default function ProjectCompletion() {
           <SelectContent>
             <SelectItem value="2026">2026</SelectItem>
             <SelectItem value="2025">2025</SelectItem>
+          </SelectContent>
+        </Select>
+
+        <Select value={selectedWeek} onValueChange={setSelectedWeek}>
+          <SelectTrigger>
+            <SelectValue placeholder="Week" />
+          </SelectTrigger>
+          <SelectContent>
+            {WEEKS.map((w) => (
+              <SelectItem key={w.value} value={w.value}>
+                {w.label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
 
@@ -511,7 +582,7 @@ export default function ProjectCompletion() {
           </div>
         ) : filteredRecords.length === 0 ? (
           <div className="text-center py-12 text-sm text-muted-foreground">
-            No project completion records for this period yet. Click{' '}
+            No project completion records for Week {selectedWeek} yet. Click{' '}
             <strong>Add Tutor</strong> or <strong>Paste / Bulk Import</strong>.
           </div>
         ) : (
@@ -593,7 +664,7 @@ export default function ProjectCompletion() {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {editingRow ? 'Edit Project Completion' : 'Add Project Completion'}
+              {editingRow ? 'Edit Project Completion' : 'Add Project Completion'} (Week {selectedWeek})
             </DialogTitle>
           </DialogHeader>
 
@@ -722,7 +793,7 @@ export default function ProjectCompletion() {
               Paste rows copied from Excel / Google Sheets for{' '}
               <strong>
                 {MONTHS.find((m) => m.value === selectedMonth)?.label}{' '}
-                {selectedYear}
+                {selectedYear} — Week {selectedWeek}
               </strong>
               . Format per line:{' '}
               <code>Teacher Name [Tab] Assigned [Tab] Completed</code>
