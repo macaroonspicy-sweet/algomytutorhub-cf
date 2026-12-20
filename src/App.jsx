@@ -18,6 +18,7 @@ import AdminPage from '@/pages/admin/AdminPage';
 import StudentFeedback from '@/pages/StudentFeedback';
 import WeeklyFeedback from '@/pages/WeeklyFeedback';
 import QCSubmissions from '@/pages/QCSubmissions';
+import DailyFeedbackSubmissions from '@/pages/DailyFeedbackSubmissions';
 import Tasks from '@/pages/Tasks';
 import TutorAdmin from '@/pages/TutorAdmin';
 import TutorMetric from '@/pages/admin/TutorMetric';
@@ -97,6 +98,7 @@ const AuthenticatedApp = () => {
           <Route path="/student-feedback" element={<RbacRoute rbacKey="student_feedback"><StudentFeedback /></RbacRoute>} />
           <Route path="/weekly-feedback" element={<RbacRoute rbacKey="weekly_feedback"><WeeklyFeedback /></RbacRoute>} />
           <Route path="/qc/submissions" element={<RbacRoute rbacKey={['qc_records', 'my_qc']}><QCSubmissions /></RbacRoute>} />
+          <Route path="/qc/daily-feedback" element={<RbacRoute rbacKey={['qc_records', 'my_qc']}><DailyFeedbackSubmissions /></RbacRoute>} />
           <Route path="/tasks" element={<RbacRoute rbacKey="task_management"><Tasks /></RbacRoute>} />
           <Route path="/tutor-admin" element={<RbacRoute rbacKey="task_management"><TutorAdmin /></RbacRoute>} />
           <Route

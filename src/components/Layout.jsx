@@ -62,6 +62,7 @@ const navItems = [
       { label: 'QC Records', path: '/admin/qc-tutor', rbac: 'qc_records' },
       { label: 'Monthly Evaluation', path: '/admin/qc-monthly', rbac: 'qc_monthly' },
       { label: 'QC Submissions', path: '/qc/submissions' },
+      { label: 'Daily Feedback Submission', path: '/qc/daily-feedback' },
       { label: 'My QC Results', path: '/my-qc', rbac: 'my_qc' },
     ],
   },
