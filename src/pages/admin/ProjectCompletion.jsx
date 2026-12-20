@@ -129,7 +129,7 @@ export default function ProjectCompletion() {
       if (recErr) throw recErr;
       setRecords(recData || []);
 
-      // Ambil daftar master tutor untuk pencocokan tutor_id otomatis
+      // Ambil daftar master tutor untuk pencocokan tutor_id & tutor_name asli
       const { data: tData } = await supabase
         .from('Tutor')
         .select('id, name, full_name, tutor_name')
@@ -148,8 +148,8 @@ export default function ProjectCompletion() {
     loadData(selectedYear, selectedMonth, selectedWeek);
   }, [selectedYear, selectedMonth, selectedWeek]);
 
-  const resolveTutorId = (rawName, explicitId = '') => {
-    if (explicitId && explicitId.trim()) return explicitId.trim();
+  // Kembalikan tutor_id & tutor_name asli dari tabel Tutor jika cocok
+  const resolveTutor = (rawName, explicitId = '') => {
     const normInput = normalizeTokens(rawName);
     const matched = tutorsMaster.find((t) => {
       const candidate = t.tutor_name || t.full_name || t.name || '';
@@ -162,7 +162,25 @@ export default function ProjectCompletion() {
           normInput.includes(normCand))
       );
     });
-    return matched?.id ? String(matched.id) : makeSlugTutorId(rawName);
+
+    if (matched) {
+      return {
+        tutor_id:
+          explicitId && explicitId.trim()
+            ? explicitId.trim()
+            : String(matched.id),
+        tutor_name:
+          matched.tutor_name || matched.full_name || matched.name || rawName,
+      };
+    }
+
+    return {
+      tutor_id:
+        explicitId && explicitId.trim()
+          ? explicitId.trim()
+          : makeSlugTutorId(rawName),
+      tutor_name: rawName,
+    };
   };
 
   const filteredRecords = useMemo(() => {
@@ -236,11 +254,11 @@ export default function ProjectCompletion() {
     const total = Number(formData.total_projects) || 0;
     const completed = Number(formData.completed_projects) || 0;
     const pct = calcPct(completed, total);
-    const tutorId = resolveTutorId(cleanName, formData.tutor_id);
+    const resolved = resolveTutor(cleanName, formData.tutor_id);
 
     const payload = {
-      tutor_id: tutorId,
-      tutor_name: cleanName,
+      tutor_id: resolved.tutor_id,
+      tutor_name: resolved.tutor_name,
       period_year: Number(selectedYear),
       period_month: Number(selectedMonth),
       period_week: Number(selectedWeek),
@@ -259,12 +277,12 @@ export default function ProjectCompletion() {
           .update(payload)
           .eq('id', editingRow.id);
         if (error) throw error;
-        toast.success(`Updated ${cleanName} (${pct}%)`);
+        toast.success(`Updated ${resolved.tutor_name} (${pct}%)`);
       } else {
         const existing = records.find(
           (r) =>
-            String(r.tutor_id) === String(tutorId) ||
-            normalizeTokens(r.tutor_name) === normalizeTokens(cleanName)
+            String(r.tutor_id) === String(resolved.tutor_id) ||
+            normalizeTokens(r.tutor_name) === normalizeTokens(resolved.tutor_name)
         );
         if (existing?.id) {
           const { error } = await supabase
@@ -272,13 +290,13 @@ export default function ProjectCompletion() {
             .update(payload)
             .eq('id', existing.id);
           if (error) throw error;
-          toast.success(`Updated ${cleanName} (${pct}%)`);
+          toast.success(`Updated ${resolved.tutor_name} (${pct}%)`);
         } else {
           const { error } = await supabase
             .from('TutorProjectCompletion')
             .insert([payload]);
           if (error) throw error;
-          toast.success(`Saved ${cleanName} (${pct}%)`);
+          toast.success(`Saved ${resolved.tutor_name} (${pct}%)`);
         }
       }
 
@@ -317,7 +335,6 @@ export default function ProjectCompletion() {
 
     const parsed = [];
     for (const line of lines) {
-      // Abaikan baris header
       if (
         /^teacher\s*name/i.test(line) ||
         /^tutor\s*name/i.test(line) ||
@@ -332,15 +349,17 @@ export default function ProjectCompletion() {
 
       if (cols.length < 3) continue;
 
-      const tutorName = cols[0].replace(/^\+?\s*/, '').trim();
+      const rawTutorName = cols[0].replace(/^\+?\s*/, '').trim();
       const total = Number(cols[1].replace(/[^\d.]/g, '')) || 0;
       const completed = Number(cols[2].replace(/[^\d.]/g, '')) || 0;
       const pct = calcPct(completed, total);
 
-      if (!tutorName) continue;
+      if (!rawTutorName) continue;
+      const resolved = resolveTutor(rawTutorName);
+
       parsed.push({
-        tutor_id: resolveTutorId(tutorName),
-        tutor_name: tutorName,
+        tutor_id: resolved.tutor_id,
+        tutor_name: resolved.tutor_name,
         period_year: Number(selectedYear),
         period_month: Number(selectedMonth),
         period_week: Number(selectedWeek),
