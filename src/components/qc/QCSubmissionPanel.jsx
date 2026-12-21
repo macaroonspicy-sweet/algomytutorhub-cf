@@ -5,8 +5,19 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Send, Link as LinkIcon, Calendar, CheckCircle2, Loader2 } from 'lucide-react';
+import {
+  Send,
+  Link as LinkIcon,
+  Calendar,
+  CheckCircle2,
+  Loader2,
+  ExternalLink,
+  Info,
+} from 'lucide-react';
 import { toast } from 'sonner';
+
+const QC_TEMPLATE_URL =
+  'https://docs.google.com/document/d/11MfOH614TAmDIkxi0DkKWo9ACUC9EoVmUbPlzTXICzc/edit?usp=sharing';
 
 const generateRowId = () =>
   typeof crypto !== 'undefined' && crypto.randomUUID
@@ -83,7 +94,7 @@ export default function QCSubmissionPanel() {
 
   return (
     <div className="bg-card border border-border rounded-2xl p-6 space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Send className="w-5 h-5 text-primary" />
           <h2 className="font-semibold text-foreground">QC Submission</h2>
@@ -100,11 +111,38 @@ export default function QCSubmissionPanel() {
         </div>
       </div>
 
+      {/* Info & Template QC */}
+      <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2 text-xs text-amber-900">
+        <div className="flex items-start gap-2">
+          <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p>
+              <strong>Zoom / Google Meet:</strong> Kalau kalian menggunakan Zoom atau Google Meet
+              untuk conduct kelas, rekam dan masukkan rekaman kalian menggunakan template di bawah ini.
+            </p>
+            <p>
+              <strong>Algo Platform:</strong> Kalau kalian menggunakan Algo Platform untuk conduct
+              kelas, kalian <strong>tidak perlu submit QC</strong>.
+            </p>
+          </div>
+        </div>
+        <div className="pl-6">
+          <a
+            href={QC_TEMPLATE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 font-semibold text-primary hover:underline"
+          >
+            Open QC Submission Template <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+      </div>
+
       {submitted ? (
-        <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 flex items-center justify-between">
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-            <div className="text-sm text-emerald-300 font-medium">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            <div className="text-sm text-emerald-800 font-medium">
               Your QC submission for this period has been recorded!
             </div>
           </div>
@@ -112,7 +150,7 @@ export default function QCSubmissionPanel() {
             size="sm"
             variant="ghost"
             onClick={() => setSubmitted(false)}
-            className="text-xs text-emerald-400 hover:text-emerald-300"
+            className="text-xs text-emerald-700 hover:text-emerald-800"
           >
             Submit another
           </Button>
@@ -126,7 +164,7 @@ export default function QCSubmissionPanel() {
             <Input
               required
               type="url"
-              placeholder="https://drive.google.com/drive/folders/... or Youtube Playlist Link"
+              placeholder="https://docs.google.com/document/d/... or Drive/Youtube Link"
               value={formData.recording_url}
               onChange={(e) => setFormData({ ...formData, recording_url: e.target.value })}
             />
