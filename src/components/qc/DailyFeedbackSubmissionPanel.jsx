@@ -132,7 +132,7 @@ export default function DailyFeedbackSubmissionPanel() {
           <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 space-y-2 text-xs">
             <div className="flex items-center gap-2 text-emerald-800 font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              Sudah submit untuk {monthName} {currentYear} ({existing.status || 'submitted'})
+              Submitted for {monthName} {currentYear} ({existing.status || 'submitted'})
             </div>
             {existing.doc_url && (
               <a
