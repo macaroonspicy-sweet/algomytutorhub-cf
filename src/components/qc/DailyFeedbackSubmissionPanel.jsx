@@ -112,7 +112,7 @@ export default function DailyFeedbackSubmissionPanel() {
         {/* Info & Template Daily Feedback */}
         <div className="rounded-xl bg-primary/5 border border-primary/20 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
           <span className="text-foreground">
-            Submit cukup <strong>1× sebulan</strong> menggunakan template resmi ini.
+            Please submit <strong>once a month</strong> using this official template.
           </span>
           <a
             href={DAILY_FEEDBACK_TEMPLATE_URL}

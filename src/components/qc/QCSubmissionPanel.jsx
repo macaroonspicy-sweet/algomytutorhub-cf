@@ -117,12 +117,12 @@ export default function QCSubmissionPanel() {
           <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p>
-              <strong>Zoom / Google Meet:</strong> Kalau kalian menggunakan Zoom atau Google Meet
-              untuk conduct kelas, rekam dan masukkan rekaman kalian menggunakan template di bawah ini.
+              <strong>Zoom / Google Meet:</strong> If you use Zoom or Google Meet to conduct your
+              class, please record the session and submit the recording using the template below.
             </p>
             <p>
-              <strong>Algo Platform:</strong> Kalau kalian menggunakan Algo Platform untuk conduct
-              kelas, kalian <strong>tidak perlu submit QC</strong>.
+              <strong>Algo Platform:</strong> If you use the Algo Platform to conduct your class,
+              you <strong>do not need to submit QC</strong>.
             </p>
           </div>
         </div>
